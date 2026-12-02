@@ -890,6 +890,25 @@ describe("ArweavePanel — the 'Codex ID' tab", () => {
       expect(within(screen.getByTestId("codex-id-step-3")).getByText("3")).toBeInTheDocument();
     });
   });
+
+  // `codex-identity-onchain-tracking` T5 — the new on-chain upload-history
+  // area mounts on this page and reaches its own honest "not available"
+  // state when the host wires no `getArweaveUploadHistory` seam at all
+  // (the existing fixture's `ArweavePanelDeps` literal, `makeDeps()`, never
+  // sets this brand-new OPTIONAL field — needing no edits there, exactly as
+  // design intends for a purely additive seam).
+  describe("`codex-identity-onchain-tracking` T5 — the on-chain upload-history area", () => {
+    it("mounts and shows the 'not available' state when deps omits getArweaveUploadHistory", () => {
+      renderPanel();
+      fireEvent.click(screen.getByTestId("arweave-subtab-codex-id"));
+
+      const page = screen.getByTestId("arweave-codex-id-page");
+      expect(within(page).getByTestId("codex-id-upload-history-section")).toBeInTheDocument();
+      expect(
+        within(page).getByTestId("codex-upload-history-not-available"),
+      ).toBeInTheDocument();
+    });
+  });
 });
 
 /**

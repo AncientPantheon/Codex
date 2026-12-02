@@ -30,3 +30,4 @@ export * from "./hooks/useEnsureCodexUnlocked.js";
 export * from "./ui/ActionTooltip.js";
 export * from "./describeKeyset.js";
 export * from "./execute/index.js";
+export * from "./arweaveTracker.js";

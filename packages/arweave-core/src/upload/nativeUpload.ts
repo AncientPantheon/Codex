@@ -157,17 +157,28 @@ export interface PostArweaveDataParams {
   maxRewardWinston: bigint;
 }
 
-/** The result of a successful upload: the tx id and the paid fee. */
+/** The result of a successful upload: the tx id, the paid fee, and the real
+ *  posted byte size. */
 export interface PostArweaveDataResult {
   /** The signed transaction's canonical id (43-char base64url). */
   readonly id: string;
   /** The fee actually paid, in Winston. */
   readonly reward: bigint;
+  /** The REAL posted byte size (`byteSizeOf(params.data)`) — already
+   *  computed once above for the fee quote; returned here so `uploadData`
+   *  (`upload.ts`) can populate `UploadResult.uploadedBytes` from this
+   *  value instead of recomputing it a second time over the same payload
+   *  (review finding, codex-identity-onchain-tracking: a duplicate
+   *  `TextEncoder` pass over the whole string payload on every upload). */
+  readonly byteSize: number;
 }
 
 /** A dataless quote (an anchor fetch) prices at byteSize 0; a data upload's
- *  quote is priced by the payload's own encoded byte length. */
-function byteSizeOf(data: string | Uint8Array): number {
+ *  quote is priced by the payload's own encoded byte length. Exported so
+ *  other modules in this package (`upload.ts`'s `uploadData`, for the real
+ *  posted `uploadedBytes` it returns on `UploadResult`) reuse this EXACT
+ *  byte-counting logic rather than duplicating it. */
+export function byteSizeOf(data: string | Uint8Array): number {
   return typeof data === "string" ? new TextEncoder().encode(data).length : data.byteLength;
 }
 
@@ -323,6 +334,7 @@ export async function postArweaveData(
     await runUploaderLoop(uploader, signal);
   });
 
-  // (6) Resolve the id and the fee actually paid.
-  return { id: tx.id, reward };
+  // (6) Resolve the id, the fee actually paid, and the byte size already
+  // computed above for the fee quote (reused, not recomputed).
+  return { id: tx.id, reward, byteSize };
 }

@@ -377,6 +377,26 @@ describe("uploadData — result and item id", () => {
 
     expect(result.ownerAddress).toBe(expectedOwner);
   });
+
+  it("returns uploadedBytes equal to the UTF-8 encoded byte length of a string payload", async () => {
+    const { factory } = makeFakeFactory();
+    const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: async () => {} });
+    const data = "hello permaweb — multi-byte 日本語";
+
+    const result = await uploadData(pool, baseParams({ data }), { apiFactory: factory });
+
+    expect(result.uploadedBytes).toBe(new TextEncoder().encode(data).length);
+  });
+
+  it("returns uploadedBytes equal to byteLength for a Uint8Array payload", async () => {
+    const { factory } = makeFakeFactory();
+    const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: async () => {} });
+    const data = new Uint8Array([1, 2, 3, 4, 5, 6, 7]);
+
+    const result = await uploadData(pool, baseParams({ data }), { apiFactory: factory });
+
+    expect(result.uploadedBytes).toBe(data.byteLength);
+  });
 });
 
 describe("uploadData — input validation (zero pool calls)", () => {

@@ -114,14 +114,22 @@ describe("useCodexIdentity", () => {
     });
     await waitFor(() => expect(result.current.identity).not.toBeNull());
 
-    const tx = result.current.buildRegisterTx();
+    const tx = result.current.buildRegisterTx({
+      patron: "k:patron",
+      executor: "k:executor",
+      registeredBy: "k:registrar",
+    });
     expect(tx.module).toBe("ouronet-ns.CODEX");
-    expect(tx.function).toBe("register-codex-identity");
-    expect(tx.args[0]).toBe(STANDARD_PUB);
-    expect(tx.args[1]).toBe(SMART_PUB);
-    const keyset = tx.args[2] as { keys: string[]; pred: string };
+    expect(tx.function).toBe("A_RegisterCodexIdentity");
+    expect(tx.args[0]).toBe("k:patron");
+    expect(tx.args[1]).toBe("k:executor");
+    expect(tx.args[2]).toBe(result.current.identity?.formatted);
+    expect(tx.args[3]).toBe(STANDARD_PUB);
+    expect(tx.args[4]).toBe(SMART_PUB);
+    const keyset = tx.args[5] as { keys: string[]; pred: string };
     expect(keyset.pred).toBe("keys-all");
     expect(keyset.keys).toEqual([GUARD_PUB]);
+    expect(tx.args[6]).toBe("k:registrar");
   });
 
   it("buildRegisterTx propagates the action's CodexIdentityError when no identity exists", async () => {
@@ -133,7 +141,13 @@ describe("useCodexIdentity", () => {
       wrapper: mkWrapper(adapter),
     });
     await waitFor(() => expect(result.current.identity).toBeNull());
-    expect(() => result.current.buildRegisterTx()).toThrow(CodexIdentityError);
+    expect(() =>
+      result.current.buildRegisterTx({
+        patron: "k:patron",
+        executor: "k:executor",
+        registeredBy: "k:registrar",
+      })
+    ).toThrow(CodexIdentityError);
   });
 
   it("buildRegisterTx propagates the action's CodexGuardError when identity exists but no active guard", async () => {
@@ -150,7 +164,11 @@ describe("useCodexIdentity", () => {
     let thrown: unknown;
     act(() => {
       try {
-        result.current.buildRegisterTx();
+        result.current.buildRegisterTx({
+          patron: "k:patron",
+          executor: "k:executor",
+          registeredBy: "k:registrar",
+        });
       } catch (e) {
         thrown = e;
       }

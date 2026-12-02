@@ -299,6 +299,12 @@ describe("uploadStreaming — UploadResult shape parity with the real uploadData
     // ownerAddress is a pure function of the shared jwk (addressOf), never
     // touched by signing's own randomness — a genuine value-level check.
     expect(streamResult.ownerAddress).toBe(oracleResult.ownerAddress);
+    // `uploadedBytes` (codex-identity-onchain-tracking T2/T5-ripple-fix): a
+    // real value-level check, not just key presence — for this unencrypted
+    // run, the streamed byte count must equal both the oracle's own
+    // `uploadedBytes` AND the real plaintext length actually posted.
+    expect(streamResult.uploadedBytes).toBe(oracleResult.uploadedBytes);
+    expect(streamResult.uploadedBytes).toBe(bytes.byteLength);
   });
 });
 

@@ -44,6 +44,11 @@ import { createWorkerKeygenRunner } from "@ancientpantheon/codex-arweave/keygen"
 import { bitStringOf } from "@ancientpantheon/codex-ouronet/codex-identity";
 import type { BitStringAccount } from "@ancientpantheon/codex-ouronet/codex-identity";
 import {
+  txError,
+  isCodexIdentityRegisteredOnChain,
+  listArweaveUploadsOnChain,
+} from "@ancientpantheon/codex-ouronet/zbom";
+import {
   createArweaveAdapter,
   MemoryLibraryStore,
   pollStatus,
@@ -601,6 +606,7 @@ export function buildRealPanelDeps({
   primeArweaveSeedId,
   revealArweaveSeedSecret,
   revealStandardApolloBitstring,
+  recordArweaveUpload,
 }: {
   gatewayUrl: string;
   address?: string;
@@ -787,6 +793,28 @@ export function buildRealPanelDeps({
    * `backupCodexToLibrary` with an incomplete, no-longer-valid options
    * shape (see that closure's own doc comment). */
   revealStandardApolloBitstring?: () => Promise<string | null>;
+  /**
+   * `codex-identity-onchain-tracking` T4: the self-service on-chain upload
+   * tracker's record call — fired by `backupCodex` below after a successful
+   * upload, with the REAL posted Arweave tx id and byte size (never the
+   * plaintext export size; see `UploadResult.uploadedBytes`'s own doc
+   * comment, arweave-core). Deliberately NOT awaited inline into
+   * `backupCodex`'s own return — the backup the user asked for has already
+   * succeeded by the time this runs, so a recording failure (not
+   * registered, network issue, anything) must never block or fail the
+   * backup action itself (design.md's "Recording failures never block or
+   * fail the backup itself"). `ForeignChainsWiring.tsx` wires this to its
+   * own `createRecordArweaveUpload` seam, which itself no-ops honestly
+   * (resolves without calling anything) whenever this codex has no
+   * registered on-chain identity, no prime Ouronet account to self-serve
+   * as, or no codex guard — never a thrown error. Omitted entirely means no
+   * recording is attempted, exactly like every other optional seam in this
+   * bundle.
+   */
+  recordArweaveUpload?: (params: {
+    arweaveTxId: string;
+    uploadedBytes: number;
+  }) => Promise<void>;
 }): ArweavePanelDeps & {
   /**
    * `arweave-upload-dry-run` T3: the REAL wiring behind `UploadWizard`'s
@@ -1374,7 +1402,51 @@ export function buildRealPanelDeps({
       };
 
       const result = await backupCodexToLibrary(payload, backupOptions);
+
+      // `codex-identity-onchain-tracking` T4: the self-service tracker-row
+      // recording — a BACKGROUND, best-effort attempt. The backup itself has
+      // already succeeded above; a recording failure (not registered,
+      // network issue, anything) must never block or delay this closure's
+      // own return. NOT awaited inline — the `.catch` below is what keeps a
+      // rejection from becoming an unhandled rejection, surfacing instead as
+      // a dismissable secondary notice.
+      if (recordArweaveUpload !== undefined && typeof result.uploadedBytes === "number") {
+        recordArweaveUpload({
+          arweaveTxId: result.id,
+          uploadedBytes: result.uploadedBytes,
+        }).catch((err) => {
+          txError(
+            "Arweave upload recorded, but on-chain tracking failed",
+            err instanceof Error ? err.message : String(err),
+          );
+        });
+      }
+
       return { id: result.id };
+    },
+
+    // `codex-identity-onchain-tracking` T5: the honest on-chain history
+    // read behind `CodexUploadHistoryArea` — no React hook needed (both
+    // underlying reads, `isCodexIdentityRegisteredOnChain`/
+    // `listArweaveUploadsOnChain`, are plain async `pactRead` calls, the
+    // SAME T3 exports `recordArweaveUpload`'s own `ForeignChainsWiring.tsx`
+    // wiring uses). `registered: false` short-circuits BEFORE the list read
+    // — an unregistered codex-id has no tracker row to list, matching the
+    // honest "not registered" degradation `resolveRestoreEligibility`-style
+    // seams in this file already follow (never an error, never a silent
+    // empty list indistinguishable from "zero uploads so far").
+    getArweaveUploadHistory: async (codexId: string) => {
+      const registered = await isCodexIdentityRegisteredOnChain(codexId);
+      if (!registered) return { registered: false, uploads: [] };
+      const rows = await listArweaveUploadsOnChain(codexId);
+      return {
+        registered: true,
+        uploads: rows.map((r) => ({
+          arweaveTxId: r.arweaveTxId,
+          uploadTime: r.uploadTime,
+          uploadedBytes: r.uploadedBytes,
+        })),
+      };
     },
 
     // ── address book (D5) — the codex entries the app mapped in ──

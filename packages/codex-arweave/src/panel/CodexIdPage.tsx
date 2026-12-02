@@ -98,6 +98,7 @@ import {
 
 import type { ArweavePanelDeps } from "./context.js";
 import { CodexBackupArea } from "./CodexBackupArea.js";
+import { CodexUploadHistoryArea } from "./CodexUploadHistoryArea.js";
 import { RestoreCodexWizard } from "./RestoreCodexWizard.js";
 import { CodexBackupInformatics } from "./CodexBackupInformatics.js";
 import { CodexEncryptionInformatics } from "./CodexEncryptionInformatics.js";
@@ -1640,6 +1641,31 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
           </p>
         </div>
       ) : null}
+
+      {/* `codex-identity-onchain-tracking` T5 — the honest on-chain upload-
+          history area. Mounted UNCONDITIONALLY (unlike the restore/backup
+          sections immediately above, which gate on `deps !== null`): the
+          area itself already renders an honest "on-chain tracking is not
+          available" state whenever either `codexId` or
+          `deps?.getArweaveUploadHistory` is absent (see
+          `CodexUploadHistoryArea.tsx`'s own header comment for its full
+          five/six-state contract), so this page needs no second
+          deps-null guard around it. `codexId` is read straight off this
+          file's existing `codexStore` handle (declared above, line ~807) —
+          `identity.formatted` is IMMUTABLE once a codex identity is set, so
+          a non-subscribing `getState()` read here is enough. */}
+      <div data-testid="codex-id-upload-history-section" style={codexIdStepCardStyle(isMobile)}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: "#d2d3d4" }}>
+            On-chain upload history
+          </span>
+        </div>
+        <CodexUploadHistoryArea
+          codexId={codexStore?.getState().actions.getCodexIdentity()?.formatted}
+          getArweaveUploadHistory={deps?.getArweaveUploadHistory}
+          openUrl={(id) => (deps !== null ? deps.openUrl(id, { pool: deps.pool }) : id)}
+        />
+      </div>
 
       {deps !== null && backupWizardOpen ? (
         <CodexModalShell

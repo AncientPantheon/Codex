@@ -101,7 +101,13 @@ type FakeUploadAndTrackResult =
 
 const { backupCodexToLibraryMock, uploadAndTrackMock } = vi.hoisted(() => {
   return {
-    backupCodexToLibraryMock: vi.fn(async () => ({ id: "fake-backup-id" })),
+    // `codex-identity-onchain-tracking` T4: widened to allow an optional
+    // `uploadedBytes` on the resolved value (`UploadResult`'s own real field,
+    // arweave-core) — several specs below `mockResolvedValueOnce` a result
+    // CARRYING it, to drive `backupCodex`'s new `recordArweaveUpload` wiring.
+    backupCodexToLibraryMock: vi.fn(
+      async (): Promise<{ id: string; uploadedBytes?: number }> => ({ id: "fake-backup-id" }),
+    ),
     uploadAndTrackMock: vi.fn(
       async (..._args: Parameters<typeof RealUploadAndTrack>): Promise<FakeUploadAndTrackResult> => ({
         id: "fake-upload-id",
@@ -1447,5 +1453,164 @@ describe("buildRealPanelDeps().backupCodex — per-source PIN wiring (permaweb-p
     expect(opts.masterSeedPin).toBeUndefined();
     expect(opts.standardApolloPin).toBeUndefined();
     expect(opts.pinKeygenWorkerFactory).toBeUndefined();
+  });
+});
+
+/**
+ * `codex-identity-onchain-tracking` T4: `buildRealPanelDeps().backupCodex`'s
+ * new, optional `recordArweaveUpload` option — fired in the BACKGROUND after
+ * a successful upload (never awaited inline into `backupCodex`'s own return),
+ * with the REAL posted Arweave tx id + byte size `UploadResult.uploadedBytes`
+ * (T2) now carries. Reuses the SAME eligible-codex fixture shape
+ * `arweave-restore-eligibility-wiring.test.ts`'s own "ELIGIBLE" spec already
+ * proves reaches a real `backupCodexToLibrary` call (a `FakeWorker` answering
+ * `checkArweaveRestoreEligibility`'s RSA-4096 re-derivation, so no real
+ * Worker/keygen is needed) — mirrors the sibling PIN-wiring describe block
+ * just above.
+ */
+describe("buildRealPanelDeps().backupCodex — self-service Arweave-upload recording (codex-identity-onchain-tracking T4)", () => {
+  const TEST_PASSWORD = "correct horse battery staple";
+  const OWNER_ADDRESS = "record-wiring-owner-address";
+  const OURONET_BITSTRING = "1".repeat(1600);
+  const DERIVED_ADDRESS = "record-wiring-derived-address-0";
+  const STORED_PRIME_ARWEAVE_ADDRESS = DERIVED_ADDRESS;
+  const PRIME_ARWEAVE_SEED_BITSTRING = "1".repeat(800) + "0".repeat(800);
+  const STANDARD_APOLLO_BITSTRING = "1".repeat(400) + "0".repeat(624);
+  const FAKE_JWK = { kty: "RSA", n: "fake", e: "AQAB" };
+
+  const FAKE_PRIME_ACCOUNT: IOuroAccount = {
+    id: "ouro-prime",
+    version: "2",
+    isSmart: false,
+    address: "record-wiring-prime-ouronet-address",
+    guard: null,
+    stoaChainLedger: null,
+    publicKey: "fake-pub",
+    secret: "fake-ciphertext",
+    backup: "",
+    isPrime: true,
+    originMode: "seedWords",
+    originCurve: "dalos",
+  };
+
+  /** Mirrors the PIN-wiring describe block's own `makeFakeWorker` above. */
+  function makeFakeWorker(address: string): Worker {
+    const worker = {
+      onmessage: null as ((ev: { data: KeygenWorkerMsg }) => void) | null,
+      onerror: null as ((ev: unknown) => void) | null,
+      posted: [] as unknown[],
+      postMessage(msg: unknown): void {
+        worker.posted.push(msg);
+        queueMicrotask(() => {
+          worker.onmessage?.({
+            data: { kind: "key", index: 0, jwk: {} as ArweaveJwk, address },
+          });
+          worker.onmessage?.({ data: { kind: "batch-done" } });
+        });
+      },
+      terminate(): void {},
+    };
+    return worker as unknown as Worker;
+  }
+
+  async function makeEntry(): Promise<ForeignKeyEntry> {
+    const encryptedKeyfile = await encryptStringV2(JSON.stringify(FAKE_JWK), TEST_PASSWORD);
+    return { id: OWNER_ADDRESS, chainId: ARWEAVE_CHAIN_ID, encryptedKeyfile, address: OWNER_ADDRESS };
+  }
+
+  function primeSeedIndexZeroEntry(address: string): ForeignKeyEntry {
+    return {
+      id: "generated-key-id",
+      chainId: ARWEAVE_CHAIN_ID,
+      encryptedKeyfile: "irrelevant-ciphertext",
+      seedId: "seed-prime",
+      index: 0,
+      address,
+    };
+  }
+
+  async function makeEligibleDeps(recordArweaveUpload?: (params: { arweaveTxId: string; uploadedBytes: number }) => Promise<void>) {
+    const entry = await makeEntry();
+    return buildRealPanelDeps({
+      gatewayUrl: "https://arweave.example.invalid",
+      address: OWNER_ADDRESS,
+      foreignKeys: [entry, primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      getPassword: () => TEST_PASSWORD,
+      getExportJson: async () => '{"codex":"export"}',
+      primeOuronetAccountId: "ouro-prime",
+      primeOuronetAccount: FAKE_PRIME_ACCOUNT,
+      revealAccountSecret: async (id) => (id === "ouro-prime" ? OURONET_BITSTRING : null),
+      primeArweaveSeedId: "seed-prime",
+      revealArweaveSeedSecret: async (id) =>
+        id === "seed-prime" ? PRIME_ARWEAVE_SEED_BITSTRING : null,
+      revealStandardApolloBitstring: async () => STANDARD_APOLLO_BITSTRING,
+      workerFactory: () => makeFakeWorker(DERIVED_ADDRESS),
+      recordArweaveUpload,
+    });
+  }
+
+  it("calls recordArweaveUpload with the real { arweaveTxId, uploadedBytes } after a successful backup, without delaying backupCodex's own resolution", async () => {
+    backupCodexToLibraryMock.mockClear();
+    backupCodexToLibraryMock.mockResolvedValueOnce({
+      id: "real-posted-arweave-tx-id",
+      uploadedBytes: 4096,
+    });
+    const recordArweaveUpload = vi.fn(async () => {});
+    const deps = await makeEligibleDeps(recordArweaveUpload);
+
+    const result = await deps.backupCodex('{"codex":"export"}');
+
+    expect(result).toEqual({ id: "real-posted-arweave-tx-id" });
+    expect(recordArweaveUpload).toHaveBeenCalledTimes(1);
+    expect(recordArweaveUpload).toHaveBeenCalledWith({
+      arweaveTxId: "real-posted-arweave-tx-id",
+      uploadedBytes: 4096,
+    });
+  });
+
+  it("backupCodex still resolves { id } successfully even when the injected recordArweaveUpload rejects — a tracking failure never blocks or fails the backup action that already succeeded", async () => {
+    backupCodexToLibraryMock.mockClear();
+    backupCodexToLibraryMock.mockResolvedValueOnce({
+      id: "real-posted-arweave-tx-id-2",
+      uploadedBytes: 2048,
+    });
+    const recordArweaveUpload = vi.fn(async () => {
+      throw new Error("on-chain tracking failed");
+    });
+    const deps = await makeEligibleDeps(recordArweaveUpload);
+
+    await expect(deps.backupCodex('{"codex":"export"}')).resolves.toEqual({
+      id: "real-posted-arweave-tx-id-2",
+    });
+    // Let the detached, rejected recordArweaveUpload promise's own `.catch`
+    // handler actually run (it is NOT awaited inline) so the rejection is
+    // observed as handled, never as an unhandled rejection that would fail
+    // this test file's own run.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(recordArweaveUpload).toHaveBeenCalledTimes(1);
+  });
+
+  it("never calls recordArweaveUpload when the backup result carries no uploadedBytes (e.g. a mock-mode-shaped result) — the typeof guard, not an unconditional call", async () => {
+    backupCodexToLibraryMock.mockClear();
+    backupCodexToLibraryMock.mockResolvedValueOnce({ id: "no-bytes-tx-id" });
+    const recordArweaveUpload = vi.fn(async () => {});
+    const deps = await makeEligibleDeps(recordArweaveUpload);
+
+    await deps.backupCodex('{"codex":"export"}');
+
+    expect(recordArweaveUpload).not.toHaveBeenCalled();
+  });
+
+  it("never calls recordArweaveUpload when the option is not supplied — omitting it must not throw", async () => {
+    backupCodexToLibraryMock.mockClear();
+    backupCodexToLibraryMock.mockResolvedValueOnce({
+      id: "unrecorded-tx-id",
+      uploadedBytes: 1024,
+    });
+    const deps = await makeEligibleDeps(undefined);
+
+    await expect(deps.backupCodex('{"codex":"export"}')).resolves.toEqual({
+      id: "unrecorded-tx-id",
+    });
   });
 });

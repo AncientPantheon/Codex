@@ -20,6 +20,8 @@
     "@ancientpantheon/codex-core": "*",
     "@ancientpantheon/codex-ouronet": "*",
     "@ancientpantheon/codex-ui": "*",
+    "@ouronet/ouronet-core": ">=4.6.0",
+    "@stoachain/kadena-stoic-legacy": ">=4.4.0",
     "@stoachain/stoa-core": ">=4.4.0",
     "lucide-react": "^0.483.0",
     "react": "^18 || ^19",

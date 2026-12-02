@@ -307,18 +307,26 @@ describe("(d) singular invariant: the double-Apollo identity is immutable + byte
 
   it("the identity is consumed BYTE-FOR-BYTE by the on-chain register-tx path", T, () => {
     const id = store.getState().actions.getCodexIdentity()!;
-    const tx = store.getState().actions.buildRegisterCodexIdentityTx();
+    const tx = store.getState().actions.buildRegisterCodexIdentityTx({
+      patron: "k:patron",
+      executor: "k:executor",
+      registeredBy: "k:registrar",
+    });
 
     // The register tx targets the on-chain codex module and carries the SAME
     // Apollo pubkeys the immutable identity holds — no transform, no re-derive.
     expect(tx.module).toBe("ouronet-ns.CODEX");
-    expect(tx.function).toBe("register-codex-identity");
-    expect(tx.args[0]).toBe(id.standardPublicKey);
-    expect(tx.args[1]).toBe(id.smartPublicKey);
+    expect(tx.function).toBe("A_RegisterCodexIdentity");
+    expect(tx.args[0]).toBe("k:patron");
+    expect(tx.args[1]).toBe("k:executor");
+    expect(tx.args[2]).toBe(id.formatted);
+    expect(tx.args[3]).toBe(id.standardPublicKey);
+    expect(tx.args[4]).toBe(id.smartPublicKey);
     // The guard keyset is the single active CodexGuard — ties (c) and (d)
     // together: the on-chain identity registration is signed by the one guard.
-    const keyset = tx.args[2] as { keys: string[]; pred: string };
+    const keyset = tx.args[5] as { keys: string[]; pred: string };
     expect(keyset.pred).toBe("keys-all");
     expect(keyset.keys).toEqual([store.getState().actions.getCodexGuardPublic()]);
+    expect(tx.args[6]).toBe("k:registrar");
   });
 });

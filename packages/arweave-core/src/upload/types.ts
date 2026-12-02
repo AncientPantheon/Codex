@@ -119,7 +119,8 @@ export interface UploadParams {
  * consumer persists); `ownerAddress` is `addressOf(jwk)` — the exact value
  * the Codex-Owner tag carries; `itemId` is the id (supplied or generated)
  * also present in the Codex-Item-Id AND Codex-Upload-Id tags; `tags` is the
- * full applied tag list.
+ * full applied tag list; `uploadedBytes` is the real posted byte size (see
+ * its own doc comment below).
  */
 export interface UploadResult {
   /** The signed transaction's canonical id — 43-char base64url. */
@@ -130,4 +131,17 @@ export interface UploadResult {
   itemId: string;
   /** The full tag list applied to the upload. */
   tags: Tag[];
+  /**
+   * The real UTF-8/binary byte length of the posted payload (`params.data`,
+   * byte-counted by `nativeUpload.ts`'s `byteSizeOf` — the SAME function the
+   * fee-quote path already uses), NOT the plaintext/pre-encryption size. For
+   * an encrypted upload this is the posted CIPHERTEXT's byte length — a
+   * caller that needs an honest on-chain-tracker byte count (e.g. a tracker
+   * row's `uploaded-bytes`) must use this value, never re-derive or
+   * approximate it from the pre-encryption source. Optional only for
+   * source-level backward compatibility with any pre-existing construction
+   * site; every real construction of a `UploadResult` below (`uploadData`)
+   * always sets it.
+   */
+  uploadedBytes?: number;
 }

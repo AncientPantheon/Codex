@@ -150,6 +150,11 @@ describe("postArweaveData — happy path through the pool", () => {
 
     expect(result.id).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(result.reward).toBe(BigInt(PRICE));
+    // Review finding (codex-identity-onchain-tracking): `byteSize` is
+    // returned on `PostArweaveDataResult` so `uploadData` can reuse the
+    // SAME computation its own fee quote already did, instead of
+    // recomputing a second `TextEncoder` pass over the whole payload.
+    expect(result.byteSize).toBe(new TextEncoder().encode(DATA).length);
 
     expect(uploaderTxs).toHaveLength(1);
     const posted = uploaderTxs[0];

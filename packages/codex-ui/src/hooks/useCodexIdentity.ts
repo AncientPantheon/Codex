@@ -14,7 +14,14 @@ import type { UnsignedPactTx } from "@ancientpantheon/codex-ouronet/state";
 
 export interface CodexIdentityView {
   identity: ICodexIdentity | null;
-  buildRegisterTx: (opts?: { registeredBy?: string }) => UnsignedPactTx;
+  /** Real deployed `A_RegisterCodexIdentity` is 7 positional args with no
+   *  optional trailing one — `patron`/`executor` (Mnemosyne's own accounts)
+   *  and `registeredBy` are all REQUIRED, not defaulted or omitted. */
+  buildRegisterTx: (opts: {
+    patron: string;
+    executor: string;
+    registeredBy: string;
+  }) => UnsignedPactTx;
 }
 
 export function useCodexIdentity(): CodexIdentityView {

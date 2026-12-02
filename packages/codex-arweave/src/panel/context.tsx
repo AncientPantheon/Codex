@@ -416,6 +416,39 @@ export interface ArweavePanelDeps {
    */
   cryptoSeam?: import("@ancientpantheon/codex-core").CryptoSeam;
 
+  /**
+   * `codex-identity-onchain-tracking` T5: resolves the honest on-chain
+   * upload-tracker history for a codex-id — `registered: false` (with an
+   * empty `uploads` array) when `UR_CIX|DataOrNull` reports no identity row
+   * for this codex-id yet, `registered: true` with whatever
+   * `UR_AWT|ListByCodex` returns (possibly `[]`) once one exists. Drives
+   * `CodexUploadHistoryArea`, mounted alongside `CodexBackupArea` on
+   * `CodexIdPage`. `codex-arweave` has no dependency on the real on-chain
+   * reads (`@ancientpantheon/codex-ouronet/zbom`'s `isCodexIdentityRegisteredOnChain`/
+   * `listArweaveUploadsOnChain`, confirmed empty in this package's
+   * `package.json`), so this is host-constructed and injected, never
+   * self-built inside `codex-arweave` — the same reason `cryptoSeam` above
+   * is host-supplied rather than constructed here.
+   *
+   * OPTIONAL — same "absent optional seam -> graceful degradation, never a
+   * compile-time requirement on every existing caller" discipline
+   * `cryptoSeam` immediately above already follows and explains: this field
+   * is brand new, and every pre-existing `ArweavePanelDeps` literal across
+   * this package's own test suites (which construct this type WITHOUT it)
+   * would otherwise need editing just to keep compiling.
+   * `CodexUploadHistoryArea`'s own "on-chain tracking is not available"
+   * state renders when this is absent — the same "unarmed seam refuses
+   * loudly" convention `deriveAddressWorkerFactory`/`cryptoSeam` already
+   * document, except this seam is read-only (there is nothing to throw on a
+   * click here — the area simply never attempts a fetch).
+   */
+  getArweaveUploadHistory?: (
+    codexId: string,
+  ) => Promise<{
+    registered: boolean;
+    uploads: Array<{ arweaveTxId: string; uploadTime: string; uploadedBytes: number }>;
+  }>;
+
   // ── address book (D5) ──
   /** The unified address book — the Send recipient picker filters this to Arweave. */
   addressBook: PanelAddressBookEntry[];

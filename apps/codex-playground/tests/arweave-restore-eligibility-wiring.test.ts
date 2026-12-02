@@ -47,8 +47,18 @@ import { ARWEAVE_CHAIN_ID } from "@ancientpantheon/codex-arweave/address-book";
 import type { KeygenWorkerMsg } from "@ancientpantheon/codex-arweave/keygen";
 import type { ICodexIdentity, IOuroAccount } from "@ancientpantheon/codex-ouronet/types";
 
-const { backupCodexToLibraryMock } = vi.hoisted(() => {
-  return { backupCodexToLibraryMock: vi.fn() };
+const { backupCodexToLibraryMock, isCodexIdentityRegisteredOnChainMock, listArweaveUploadsOnChainMock } = vi.hoisted(() => {
+  return {
+    backupCodexToLibraryMock: vi.fn(),
+    // `codex-identity-onchain-tracking` T4: `createRecordArweaveUpload`'s own
+    // module-level import — mocked so its "not registered yet" no-op (and
+    // its happy path) are driven directly, with ZERO real `pactRead` call.
+    isCodexIdentityRegisteredOnChainMock: vi.fn(async () => true),
+    // `codex-identity-onchain-tracking` T5 (review-fix: `getArweaveUploadHistory`
+    // had zero coverage) — `buildRealPanelDeps().getArweaveUploadHistory`'s own
+    // module-level import, mocked with ZERO real `pactRead` call.
+    listArweaveUploadsOnChainMock: vi.fn(async () => []),
+  };
 });
 
 vi.mock("@ancientpantheon/arweave-core", async (importOriginal) => {
@@ -69,11 +79,21 @@ vi.mock("@ancientpantheon/codex-arweave", async (importOriginal) => {
   };
 });
 
+vi.mock("@ancientpantheon/codex-ouronet/zbom", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ancientpantheon/codex-ouronet/zbom")>();
+  return {
+    ...actual,
+    isCodexIdentityRegisteredOnChain: isCodexIdentityRegisteredOnChainMock,
+    listArweaveUploadsOnChain: listArweaveUploadsOnChainMock,
+  };
+});
+
 const { buildRealPanelDeps } = await import("../src/realArweaveAdapter");
 const {
   buildArweaveWiring,
   createRevealArweaveSeedSecret,
   createRevealStandardApolloBitstring,
+  createRecordArweaveUpload,
   ARWEAVE_WIRING_MODE_REAL,
 } = await import("../src/ForeignChainsWiring");
 
@@ -504,5 +524,195 @@ describe("createRevealStandardApolloBitstring — the Codex Identity's Standard 
     });
 
     await expect(reveal()).resolves.toBeNull();
+  });
+});
+
+describe("createRecordArweaveUpload — the self-service C_RecordArweaveUpload seam", () => {
+  const CODEX_ID = "₱.fake-standard:Π.fake-smart";
+  const GUARD_PUB = "fake-codex-guard-pub";
+  const PRIME_ACCOUNT_ENTRY = {
+    id: "ouro-prime",
+    label: "CodexPrime",
+    account: FAKE_PRIME_ACCOUNT,
+    isDefault: true,
+  };
+
+  const FULL_IDENTITY: ICodexIdentity = {
+    formatted: CODEX_ID,
+    standardPublicKey: "fake-standard-pub",
+    smartPublicKey: "fake-smart-pub",
+    encryptedSeedWords: "enc-seed-words",
+    encryptedStandardBitstring: "enc-std-bits",
+    encryptedSmartBitstring: "enc-smart-bits",
+    encryptedStandardBase10: "enc-std-b10",
+    encryptedSmartBase10: "enc-smart-b10",
+    encryptedStandardBase49: "enc-std-b49",
+    encryptedSmartBase49: "enc-smart-b49",
+    totalWordCount: 6,
+    splitIndex: 3,
+    createdAt: "2026-05-29T00:00:00.000Z",
+  };
+
+  beforeEach(() => {
+    isCodexIdentityRegisteredOnChainMock.mockReset();
+    isCodexIdentityRegisteredOnChainMock.mockResolvedValue(true);
+  });
+
+  it("no-ops (never calls execute, never even checks on-chain registration) when the codex has no identity at all", async () => {
+    const execute = vi.fn();
+    const recordArweaveUpload = createRecordArweaveUpload({
+      getCodexIdentity: () => null,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute,
+    });
+
+    await recordArweaveUpload({ arweaveTxId: "tx-1", uploadedBytes: 123 });
+
+    expect(isCodexIdentityRegisteredOnChainMock).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("no-ops (never calls execute) when isCodexIdentityRegisteredOnChain resolves false — the honest 'not registered yet' state, never a submission attempt", async () => {
+    isCodexIdentityRegisteredOnChainMock.mockResolvedValue(false);
+    const execute = vi.fn();
+    const recordArweaveUpload = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute,
+    });
+
+    await recordArweaveUpload({ arweaveTxId: "tx-1", uploadedBytes: 123 });
+
+    expect(isCodexIdentityRegisteredOnChainMock).toHaveBeenCalledWith(CODEX_ID);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("no-ops (never calls execute) when there is no prime Ouronet account to self-serve as", async () => {
+    const execute = vi.fn();
+    const recordArweaveUpload = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [],
+      execute,
+    });
+
+    await recordArweaveUpload({ arweaveTxId: "tx-1", uploadedBytes: 123 });
+
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("no-ops (never calls execute) when the codex has no guard", async () => {
+    const execute = vi.fn();
+    const recordArweaveUpload = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => null,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute,
+    });
+
+    await recordArweaveUpload({ arweaveTxId: "tx-1", uploadedBytes: 123 });
+
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("calls execute exactly once, with the codex's own guard as the only signer and a build closure that produces a real transaction, when every precondition is satisfied", async () => {
+    const execute = vi.fn(async (_args: unknown) => ({ requestKey: "fake-request-key", raw: {} }));
+    const recordArweaveUpload = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute,
+    });
+
+    await recordArweaveUpload({ arweaveTxId: "real-tx-id", uploadedBytes: 4096 });
+
+    expect(isCodexIdentityRegisteredOnChainMock).toHaveBeenCalledWith(CODEX_ID);
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    const [callArgs] = execute.mock.calls[0] as [
+      {
+        build: (ctx: {
+          gasLimit: number;
+          capsKeyPub: string;
+          guardPubs: string[];
+          gasPrice: number;
+          creationTime: number;
+        }) => unknown;
+        guards: Array<{ keys: string[]; pred: string }>;
+      },
+    ];
+    // Only the codex's own guard signs — no patron payment-key guard, since
+    // `C_RecordArweaveUpload` carries no coin transfer.
+    expect(callArgs.guards).toEqual([{ keys: [GUARD_PUB], pred: "keys-all" }]);
+    // The build closure actually produces a transaction, not a throw, when
+    // invoked with representative ctx values (mirrors what the real
+    // `CodexSigningStrategy.execute` pipeline would pass in).
+    expect(() =>
+      callArgs.build({
+        gasLimit: 1000,
+        capsKeyPub: "fake-caps-pub",
+        guardPubs: [GUARD_PUB],
+        gasPrice: 0.0000001,
+        creationTime: Math.floor(Date.now() / 1000),
+      }),
+    ).not.toThrow();
+  });
+});
+
+/**
+ * Review finding (codex-identity-onchain-tracking, T5): this closure had
+ * ZERO test coverage — every sibling closure `buildRealPanelDeps` grew in
+ * this same changeset (`checkArweaveRestoreEligibility`/`recordArweaveUpload`
+ * above, PIN wiring, split-upload wiring in `codex-backup-wiring.test.ts`)
+ * has its own describe block; this one did not. Mirrors the
+ * `isCodexIdentityRegisteredOnChainMock` module-mock pattern already used
+ * above, adding the sibling `listArweaveUploadsOnChainMock`.
+ */
+describe("buildRealPanelDeps().getArweaveUploadHistory", () => {
+  beforeEach(() => {
+    isCodexIdentityRegisteredOnChainMock.mockReset();
+    listArweaveUploadsOnChainMock.mockReset();
+  });
+
+  it("short-circuits to { registered: false, uploads: [] } WITHOUT ever calling listArweaveUploadsOnChain, when the identity isn't registered on-chain", async () => {
+    isCodexIdentityRegisteredOnChainMock.mockResolvedValue(false);
+    const deps = buildRealPanelDeps({ gatewayUrl: "https://arweave.example.invalid" });
+
+    const result = await deps.getArweaveUploadHistory?.("some-codex-id");
+
+    expect(result).toEqual({ registered: false, uploads: [] });
+    expect(listArweaveUploadsOnChainMock).not.toHaveBeenCalled();
+  });
+
+  it("maps a registered codex's on-chain rows field-for-field into the camelCase shape the UI expects", async () => {
+    isCodexIdentityRegisteredOnChainMock.mockResolvedValue(true);
+    listArweaveUploadsOnChainMock.mockResolvedValue([
+      { codexId: "some-codex-id", arweaveTxId: "tx-1", uploadTime: "2026-11-01T00:00:00Z", uploadedBytes: 100 },
+      { codexId: "some-codex-id", arweaveTxId: "tx-2", uploadTime: "2026-11-02T00:00:00Z", uploadedBytes: 200 },
+    ]);
+    const deps = buildRealPanelDeps({ gatewayUrl: "https://arweave.example.invalid" });
+
+    const result = await deps.getArweaveUploadHistory?.("some-codex-id");
+
+    expect(listArweaveUploadsOnChainMock).toHaveBeenCalledWith("some-codex-id");
+    expect(result).toEqual({
+      registered: true,
+      uploads: [
+        { arweaveTxId: "tx-1", uploadTime: "2026-11-01T00:00:00Z", uploadedBytes: 100 },
+        { arweaveTxId: "tx-2", uploadTime: "2026-11-02T00:00:00Z", uploadedBytes: 200 },
+      ],
+    });
+  });
+
+  it("resolves { registered: true, uploads: [] } (distinct from the not-registered state) when a registered codex simply has zero tracked uploads yet", async () => {
+    isCodexIdentityRegisteredOnChainMock.mockResolvedValue(true);
+    listArweaveUploadsOnChainMock.mockResolvedValue([]);
+    const deps = buildRealPanelDeps({ gatewayUrl: "https://arweave.example.invalid" });
+
+    const result = await deps.getArweaveUploadHistory?.("some-codex-id");
+
+    expect(result).toEqual({ registered: true, uploads: [] });
   });
 });

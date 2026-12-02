@@ -66,7 +66,13 @@ function isEmptyData(data: string | Uint8Array): boolean {
  * own typed errors (`RewardExceedsCapError`, `InvalidUploadParamsError` for a
  * missing fee cap, `GatewayPoolExhaustedError`, `UnsupportedEndpointError`)
  * propagate UNWRAPPED, exactly as `sendTransfer`'s callers already rely on;
- * (6) resolve `{ id, ownerAddress, itemId, tags }`.
+ * (6) resolve `{ id, ownerAddress, itemId, tags, uploadedBytes }` — the last
+ * is the REAL posted byte size, read straight off `postArweaveData`'s own
+ * `byteSize` field (review finding, codex-identity-onchain-tracking: this
+ * used to recompute `byteSizeOf(params.data)` a second time here, a
+ * duplicate full-payload pass over the same input `postArweaveData` already
+ * encoded once for its fee quote — now reused instead of recomputed), not
+ * the plaintext/pre-encryption size.
  */
 export async function uploadData(
   pool: GatewayPool,
@@ -121,5 +127,6 @@ export async function uploadData(
     ownerAddress,
     itemId,
     tags,
+    uploadedBytes: posted.byteSize,
   };
 }

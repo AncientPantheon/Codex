@@ -360,9 +360,10 @@ export interface CodexStoreState {
 
 /**
  * Unsigned Pact transaction envelope produced by `buildRegisterCodexIdentityTx`.
- * PLACEHOLDER shape — `function` + `args` order are pending owner confirmation of
- * the on-chain `ouronet-ns.CODEX.register-codex-identity` signature. The Mnemosyne
- * backend signs this with the CodexGuard and submits it.
+ * Confirmed-live-on-mainnet shape — `function` + `args` order target the real
+ * deployed `ouronet-ns.CODEX.A_RegisterCodexIdentity` signature (confirmed by
+ * direct mainnet probe, not docs). The Mnemosyne backend signs this with the
+ * CodexGuard and submits it.
  */
 export interface UnsignedPactTx {
   module: string;
@@ -837,13 +838,26 @@ export interface CodexStoreActions {
   getCodexIdentity(): ICodexIdentity | null;
 
   /** Build the unsigned Pact tx that registers this codex's identity on chain
-   *  (`ouronet-ns.CODEX.register-codex-identity`). Pure read + builder — no state
-   *  mutation, no adapter call, no network. Throws
-   *  `CodexIdentityError("missing-codex-identity")` if the codex has no identity,
-   *  `CodexGuardError("missing-codex-guard")` if there is no active CodexGuard.
-   *  PLACEHOLDER arg order (Standard pubkey, Smart pubkey, CodexGuard keyset,
-   *  [registeredBy]) — pending owner confirmation of the real Pact signature. */
-  buildRegisterCodexIdentityTx(opts?: { registeredBy?: string }): UnsignedPactTx;
+   *  (`ouronet-ns.CODEX.A_RegisterCodexIdentity`, confirmed live on mainnet by
+   *  direct probe). Pure read + builder — no state mutation, no adapter call,
+   *  no network. Throws `CodexIdentityError("missing-codex-identity")` if the
+   *  codex has no identity, `CodexGuardError("missing-codex-guard")` if there
+   *  is no active CodexGuard.
+   *  7-arg confirmed-live shape: `patron`, `executor`, `codex-id` (the
+   *  composite `identity.formatted`), Standard pubkey, Smart pubkey, CodexGuard
+   *  keyset, `registered-by` — a real Pact call has no optional trailing
+   *  argument, so `registeredBy` is always included, never conditionally
+   *  omitted. `patron`/`executor` must be Mnemosyne's own accounts (the
+   *  `CODEX|ADMIN` keyset authority) and so are caller-supplied, not invented
+   *  here. Still unresolved, carried forward as an owner call: whether
+   *  `standardPublicKey`/`smartPublicKey` (the 160-glyph DALOS encodings) are
+   *  the exact "Canonical Standard/Smart Apollo pubkey material" encoding the
+   *  contract wants. */
+  buildRegisterCodexIdentityTx(opts: {
+    patron: string;
+    executor: string;
+    registeredBy: string;
+  }): UnsignedPactTx;
 
   // ----- active selection -----
   setActiveStoaChainWallet(id: string | null): void;
@@ -3305,7 +3319,11 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
         return get().codexIdentity ?? null;
       },
 
-      buildRegisterCodexIdentityTx(opts?: { registeredBy?: string }): UnsignedPactTx {
+      buildRegisterCodexIdentityTx(opts: {
+        patron: string;
+        executor: string;
+        registeredBy: string;
+      }): UnsignedPactTx {
         const identity = get().codexIdentity;
         if (!identity) {
           throw new CodexIdentityError("missing-codex-identity");
@@ -3315,20 +3333,24 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
         if (!guardPub) {
           throw new CodexGuardError("missing-codex-guard");
         }
-        // PLACEHOLDER — arg order pending owner confirmation of the on-chain
-        // ouronet-ns.CODEX.register-codex-identity signature. When the owner pins
-        // the real arg order, update here + the test assertions in lockstep.
+        // Confirmed-live mainnet signature (design.md's "Fixed, unambiguously"
+        // section): 7 positional args, composite codex-id via
+        // `identity.formatted` (the contract's own `"₱.STANDARD-payload:Π.
+        // SMART-payload"` composite shape) as arg 3, guard keyset as arg 6.
+        // registeredBy is unconditional — a real Pact call has no optional
+        // trailing argument.
         const args: unknown[] = [
+          opts.patron,
+          opts.executor,
+          identity.formatted,
           identity.standardPublicKey,
           identity.smartPublicKey,
           { keys: [guardPub], pred: "keys-all" },
+          opts.registeredBy,
         ];
-        if (opts?.registeredBy !== undefined) {
-          args.push(opts.registeredBy);
-        }
         return {
           module: "ouronet-ns.CODEX",
-          function: "register-codex-identity",
+          function: "A_RegisterCodexIdentity",
           args,
         };
       },

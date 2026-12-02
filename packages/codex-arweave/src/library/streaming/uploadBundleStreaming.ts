@@ -464,7 +464,11 @@ export async function uploadStreaming(
       },
     );
 
-    return { id: posted.id, ownerAddress, itemId, tags };
+    // `dataSize` is the REAL posted byte count (ciphertext length when
+    // encrypted, plaintext length otherwise) — the same value `uploadData`'s
+    // own `uploadedBytes` field reports for the non-streaming path, so the
+    // two stay shape- AND meaning-compatible, not just key-compatible.
+    return { id: posted.id, ownerAddress, itemId, tags, uploadedBytes: dataSize };
   } finally {
     // Same discipline as `uploadBundleStreaming` above — this function
     // opened `file` itself, so it alone closes it again on every exit path.

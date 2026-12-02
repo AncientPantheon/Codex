@@ -61,11 +61,17 @@ import {
   useCodexAuth,
   useCodexIdentity,
   useOuroAccounts,
+  useSignTransaction,
   useStoaChainSeeds,
   useWatchList,
 } from "@ancientpantheon/codex-ouronet/hooks";
+import type { SignTransactionView } from "@ancientpantheon/codex-ouronet/hooks";
 import { useCodexStore } from "@ancientpantheon/codex-ouronet/provider";
 import { curveOf } from "@ancientpantheon/codex-ouronet/codex-identity";
+import {
+  buildRecordArweaveUploadPactCode,
+  isCodexIdentityRegisteredOnChain,
+} from "@ancientpantheon/codex-ouronet/zbom";
 import type {
   AddressBookEntry,
   ICodexIdentity,
@@ -75,6 +81,15 @@ import type {
 import type { WatchListEntry } from "@ancientpantheon/codex-ouronet/types";
 import type { ForeignChainPanels } from "@ancientpantheon/codex-ui/ui/foreign-chains";
 import { encryptStringV2, smartDecrypt } from "@stoachain/stoa-core/crypto";
+import {
+  KADENA_CHAIN_ID as STOACHAIN_CHAIN_ID,
+  KADENA_NETWORK as STOACHAIN_NETWORK,
+} from "@stoachain/stoa-core/constants";
+import {
+  KADENA_NAMESPACE as STOACHAIN_NAMESPACE,
+  STOA_AUTONOMIC_OURONETGASSTATION,
+} from "@ouronet/ouronet-core/constants";
+import { Pact } from "@stoachain/kadena-stoic-legacy/client";
 
 import { createGatewayPool, type GatewayPool } from "@ancientpantheon/arweave-core";
 import type { ForeignChainAdapter, ForeignKeyEntry } from "@ancientpantheon/codex-core";
@@ -629,6 +644,106 @@ export function createSeedKeyDeleter({
   };
 }
 
+/**
+ * `codex-identity-onchain-tracking` T4: build the self-service
+ * `C_RecordArweaveUpload` seam — forwarded to `buildRealPanelDeps`'s
+ * `recordArweaveUpload` option, which `backupCodex` fires (non-blocking)
+ * after a successful upload. Degrades HONESTLY at every step, exactly like
+ * design.md's "Recording failures never block or fail the backup itself"
+ * and "Honest 'not registered' state, always" — every missing precondition
+ * is a quiet no-op, never a thrown error, so a recording attempt can never
+ * surface as (or delay) a backup failure.
+ *
+ * `getCodexIdentity`/`getCodexGuardPublic` are read FRESH at call time
+ * (`store.getState().actions...`, never a value closed over at render
+ * time) — this seam runs well after the render that built it, against
+ * whatever the codex's identity/guard actually are at that later moment.
+ * `ouronetAccounts` is the SAME `isDefault`-prime resolution Option 2 of
+ * the define-seed flow already uses (`toArweaveSeedAccounts`) — not a
+ * second "find the prime" query. `execute` is `useSignTransaction().execute`,
+ * the SAME CFM strategy wrapper `RegisterStoicTagModal.tsx`'s own
+ * `handleExecute` drives.
+ */
+export function createRecordArweaveUpload({
+  getCodexIdentity,
+  getCodexGuardPublic,
+  ouronetAccounts,
+  execute,
+}: {
+  getCodexIdentity: () => ICodexIdentity | null;
+  getCodexGuardPublic: () => string | null;
+  ouronetAccounts: readonly ArweaveSeedAccountSource[];
+  execute: SignTransactionView["execute"];
+}): (params: { arweaveTxId: string; uploadedBytes: number }) => Promise<void> {
+  return async ({ arweaveTxId, uploadedBytes }): Promise<void> => {
+    // (1) No identity at all — nothing to record against.
+    const identity = getCodexIdentity();
+    if (identity === null) return;
+
+    // (2) The honest "not registered yet" no-op (design.md) — never attempt
+    // a submission `C_RecordArweaveUpload` would refuse.
+    const codexId = identity.formatted;
+    const registered = await isCodexIdentityRegisteredOnChain(codexId);
+    if (!registered) return;
+
+    // (3) The self-service call's own patron/executor — no prime Ouronet
+    // account to self-serve as means no attempt.
+    const patron = ouronetAccounts.find((a) => a.isDefault === true)?.account?.address;
+    const executor = ouronetAccounts.find((a) => a.isDefault === true)?.account?.address;
+    if (patron === undefined || executor === undefined) return;
+
+    // (4) `C_RecordArweaveUpload` is gated only by the codex's OWN rotatable
+    // guard (self-service, not admin) — no guard means no attempt.
+    const guardPub = getCodexGuardPublic();
+    if (guardPub === null) return;
+
+    const pactCode = buildRecordArweaveUploadPactCode({
+      patron,
+      executor,
+      codexId,
+      arweaveTxId,
+      uploadedBytes,
+    });
+
+    // The SAME build-closure shape `RegisterStoicTagModal.tsx`'s own
+    // `handleExecute` uses, minus `paymentKey`/`extraSigners` —
+    // `C_RecordArweaveUpload` carries no coin transfer, only the codex's
+    // own guard signs.
+    await execute({
+      build: ({
+        gasLimit,
+        capsKeyPub,
+        guardPubs,
+        gasPrice,
+        creationTime,
+      }: {
+        gasLimit: number;
+        capsKeyPub: string;
+        guardPubs: string[];
+        gasPrice: number;
+        creationTime: number;
+      }) => {
+        let builder = Pact.builder
+          .execution(pactCode)
+          .setMeta({
+            senderAccount: STOA_AUTONOMIC_OURONETGASSTATION,
+            creationTime,
+            chainId: STOACHAIN_CHAIN_ID,
+            gasLimit,
+            gasPrice,
+          })
+          .setNetworkId(STOACHAIN_NETWORK)
+          .addSigner(capsKeyPub, (w: any) => [
+            w(`${STOACHAIN_NAMESPACE}.DALOS.GAS_PAYER`, "", { int: 0 }, { decimal: "0.0" }),
+          ]);
+        for (const gp of guardPubs) builder = (builder as any).addSigner(gp);
+        return (builder as any).createTransaction();
+      },
+      guards: [{ keys: [guardPub], pred: "keys-all" }],
+    } as any);
+  };
+}
+
 /** The mock wiring mode — the default, funds-safe, offline path. */
 export const ARWEAVE_WIRING_MODE_MOCK = "mock" as const;
 
@@ -780,6 +895,22 @@ export interface BuildArweaveWiringOptions {
    *  real app is wired to it yet." */
   onAccountUsedForEncryption?: (accountId: string) => void;
   /**
+   * `codex-identity-onchain-tracking` T4: the self-service Arweave-upload
+   * recording seam, forwarded VERBATIM to `buildRealPanelDeps`'s own
+   * identically-named option (real mode only — mock mode has no on-chain
+   * tracker to record into, same scope boundary `libraryStore`'s own doc
+   * comment below draws for its real-mode-only seam). `ForeignChainsWiring`'s
+   * own component below builds this via {@link createRecordArweaveUpload},
+   * closing over the mounted store's `getCodexIdentity`/`getCodexGuardPublic`
+   * actions (read FRESH at call time, never at render time), the SAME
+   * `ouronetAccounts` Option 2 of the define-seed flow already derives, and
+   * `useSignTransaction().execute`.
+   */
+  recordArweaveUpload?: (params: {
+    arweaveTxId: string;
+    uploadedBytes: number;
+  }) => Promise<void>;
+  /**
    * `arweave-auto-rebuild-on-unlock`: an injected, STABLE Library persistence
    * seam for REAL mode (forwarded verbatim to `buildRealPanelDeps`'s own
    * identically-named, already-supported parameter — mock mode's
@@ -838,6 +969,7 @@ export function buildArweaveWiring({
   getExportJson,
   onBackupSuccess,
   onAccountUsedForEncryption,
+  recordArweaveUpload,
 }: BuildArweaveWiringOptions): ArweaveWiring {
   const registry = createForeignChainRegistry();
 
@@ -919,6 +1051,10 @@ export function buildArweaveWiring({
       primeArweaveSeedId: arweaveSeeds.find((s) => s.isPrime === true)?.id,
       revealArweaveSeedSecret,
       revealStandardApolloBitstring,
+      // `codex-identity-onchain-tracking` T4: forwarded verbatim — real mode
+      // only, same as `BuildArweaveWiringOptions.recordArweaveUpload`'s own
+      // doc comment says (mock mode has no on-chain tracker to record into).
+      recordArweaveUpload,
     });
   } else {
     // The mock path (the default, funds-safe, offline). No network, no real keys.
@@ -1103,6 +1239,26 @@ export function ForeignChainsWiring({
   const revealAccountSecret = useMemo(
     () => createRevealAccountSecret({ accounts, getPassword: getCurrentPassword }),
     [accounts, getCurrentPassword],
+  );
+
+  // `codex-identity-onchain-tracking` T4: the self-service Arweave-upload
+  // recording seam's own hook-bearing CFM strategy wrapper — the SAME
+  // `useSignTransaction()` `RegisterStoicTagModal.tsx`'s own `handleExecute`
+  // drives. `recordArweaveUpload` closes over `store` (stable across
+  // renders) rather than the `actions` selector above, so its
+  // `getCodexIdentity`/`getCodexGuardPublic` reads are always FRESH at the
+  // moment `backupCodex` actually fires it — see
+  // {@link createRecordArweaveUpload}'s own doc comment.
+  const { execute } = useSignTransaction();
+  const recordArweaveUpload = useMemo(
+    () =>
+      createRecordArweaveUpload({
+        getCodexIdentity: () => store.getState().actions.getCodexIdentity(),
+        getCodexGuardPublic: () => store.getState().actions.getCodexGuardPublic(),
+        ouronetAccounts,
+        execute,
+      }),
+    [store, ouronetAccounts, execute],
   );
 
   // Option 3: the codex's Chainweb seeds. Only id/label are mapped — the
@@ -1321,6 +1477,9 @@ export function ForeignChainsWiring({
         // `IOuroAccount.hasEncryptedArweaveUpload` on the encrypting account,
         // rather than firing into the void.
         onAccountUsedForEncryption: actions.markOuroAccountEncryptedArweaveUpload,
+        // `codex-identity-onchain-tracking` T4: the self-service recording
+        // seam built above — see {@link createRecordArweaveUpload}.
+        recordArweaveUpload,
       }),
     [
       mode,
@@ -1344,6 +1503,7 @@ export function ForeignChainsWiring({
       actions,
       getExportJson,
       onBackupSuccess,
+      recordArweaveUpload,
     ],
   );
 
