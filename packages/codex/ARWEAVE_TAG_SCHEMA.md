@@ -548,3 +548,314 @@ removed once shipped. A future envelope-procedure change ships as a new
 `CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT`, and a restore path that branches
 on the posted `Codex-Backup-Encryption-Version` tag to run the correct
 historical procedure, never only the current one.
+
+## 5. PIN entry and findability (the application layer above §4)
+
+§4 documents the PIN wrap/unwrap CRYPTOGRAPHY in full. This section
+documents the two things that sit above it and that §4 was never scoped to
+cover: how a PIN is actually collected on screen, and how a restorer with
+nothing but seed words locates a specific backup upload at all before any
+of §4's unwrap steps can even begin. Grounded directly against
+`packages/codex-arweave/src/panel/PinKeypad.tsx`,
+`packages/codex-arweave/src/panel/CodexBackupArea.tsx`,
+`packages/codex-arweave/src/library/findCodexBackupUploads.ts`, and
+`packages/arweave-core/src/rebuild/query.ts`, read directly while writing
+this section.
+
+### 5.1 The PIN entry UI (`PinKeypad`)
+
+A PIN is NEVER typed through an HTML `<input>` anywhere in this codebase —
+deliberately: a focusable text input is a surface a physical keyboard (and,
+with it, a keylogger) can type into, which is exactly the threat model a
+numeric PIN protecting an irrecoverable backup exists to avoid. Instead,
+`PinKeypad` renders ten digit BUTTONS whose on-screen POSITIONS are shuffled
+every time:
+
+- The ten digits are Fisher-Yates-shuffled via `crypto.getRandomValues`
+  (never `Math.random()`, matching this package's one established
+  randomness convention for anything security-sensitive) into a fresh
+  screen layout on mount, and again on every entry→re-entry transition —
+  so a shoulder-surfer who memorizes screen POSITIONS from one entry
+  learns nothing usable for the next.
+- The typed buffer is displayed only as a masked dot count (one `•` per
+  digit), never the digits themselves, and is bounded to 6–15 digits (§4's
+  own stated brute-force floor/ceiling) — the submit control stays
+  disabled outside that range.
+- **Two modes, one component:** `mode: "set"` (backup time) runs entry →
+  re-entry-must-match → an explicit, un-skippable "I understand this
+  cannot be recovered" acknowledgment before `onComplete` fires once, with
+  the SAME PIN. `mode: "enter"` (restore time) is entry-only — `onComplete`
+  fires immediately on submit, no confirmation step, since there is
+  nothing to confirm when unlocking rather than setting. A re-entry
+  mismatch in `"set"` mode never silently keeps the first attempt — it
+  restarts entry from scratch with a fresh shuffle and a visible mismatch
+  notice.
+- The typed buffer is cleared (`setBuffer([])`) at the INSTANT it is handed
+  to `onComplete`, in both modes — a plaintext PIN has no reason to
+  outlive the one call that needed it.
+- `PinKeypad` itself knows NOTHING about Arweave tags, wrap sources, or
+  §4's PIN→keygen-position formula — it is a standalone, reusable
+  "collect a validated 6–15-digit string" component. Wiring it to a real
+  wrap/unwrap call is entirely the caller's job:
+  - **Backup time:** `CodexBackupArea.tsx` renders one independent
+    `PinKeypad` (mode `"set"`) per default wrap source the user opts
+    into — each source's own toggle is off by default (strictly opt-in,
+    per the project's own acceptance criteria), and toggling a source off
+    (via its own toggle or via the keypad's own cancel control) always
+    clears any PIN already collected for it, so a stale PIN from a
+    previously-toggled-on source can never reach the backup call for a
+    source the user turned back off. Only once every toggled-on source has
+    a completed PIN does the Continue control become reachable — an
+    incomplete PIN selection can never silently fall through to that
+    source's unprotected Default wrap.
+  - **Restore time:** `RestoreCodexWizard.tsx` renders one `PinKeypad`
+    (mode `"enter"`) only when §5.2/§6's tag-presence routing has already
+    determined a PIN is actually needed for the chosen source — never
+    speculatively, and never discovered via a failed blind unwrap attempt
+    (see §6 below).
+
+### 5.2 Findability — from seed words to a specific upload's tags and bytes
+
+Before ANY of §4's restore steps can run, a restorer needs three things in
+hand: the upload's `id`, its `tags` (for §4's routing), and its posted
+bytes. Getting there from nothing but Master Seed words is a fixed,
+three-step pipeline — **Master-Seed-only, by deliberate design**: the
+Standard Apollo / Codex ID material §4 also documents is an alternate
+UNLOCK path for a backup already found this way, never an alternate way to
+FIND one in the first place (uploads are posted from the Prime Arweave
+address, position 0, derived from the Master Seed — never from a Standard
+Apollo-derived address).
+
+1. **Seed words → Prime Arweave address.** The SAME seed-words → DALOS
+   bitstring → position-0 derivation `checkArweaveRestoreEligibility`
+   already uses for eligibility checking (`resolveSeedBitString` +
+   `deriveArweaveSeedAtPositionZero`) — there is no second derivation
+   implementation for restore; a restorer's derived address is byte-for-
+   byte the same address `backupCodexToLibrary` posted under in the first
+   place.
+2. **Address → every matching upload.** `findCodexBackupUploads(pool,
+   ownerAddress)` layers directly over `queryOwnerUploads` (the
+   owner-filter-MANDATORY, anti-tag-forgery-audited GraphQL primitive —
+   see `query.ts`'s own SECURITY note: the `owners` GraphQL field matches
+   the cryptographically-bound SIGNER address, so a third party cannot
+   forge a `Codex-Owner` tag to poison someone else's rebuild/restore for
+   fractions of a cent). `findCodexBackupUploads` changes NO
+   security-sensitive query behavior — it calls `queryOwnerUploads`
+   unmodified, then narrows the result CLIENT-SIDE to
+   `Codex-Category: codex-backup`. The underlying query itself pins `sort:
+   HEIGHT_DESC` (newest-first is an asserted property of the query, not an
+   unpinned gateway default) and requests `block { timestamp height }` per
+   edge; `findCodexBackupUploads` never trusts that a gateway actually
+   honored the sort, and defensively re-sorts newest-CONFIRMED-first by
+   `timestamp` itself — with an unconfirmed upload (`timestamp: null`)
+   always sorting LAST, never first, never coalesced to a numeric
+   sentinel that could tie with or outrank a genuinely unconfirmed record.
+3. **A specific upload → its real bytes.** The restorer (never this app,
+   automatically) picks ONE match — the newest is pre-selected by default,
+   but selection always requires an explicit confirm click; this app
+   never silently auto-restores the newest backup without a human
+   confirming it first. Once confirmed, `fetchArweaveBlob(id, { pool,
+   openUrl })` resolves the upload's raw posted bytes. UTF-8-decoding
+   those bytes yields exactly the opaque string §4 describes as its own
+   "the posted opaque payload" input (`RestoreCodexFromBackupEnvelopeOptions.opaqueBlob`)
+   — the exact inverse of `backupCodexToLibrary`'s own UTF-8 encode before
+   posting.
+
+With a specific upload's `tags` and decoded `opaqueBlob` string in hand,
+findability's job is done; §4's restore order (and §6 below) picks up
+from exactly here.
+
+## 6. End-to-end restore, as application code
+
+§4 already documents the cryptographic restore ORDER in full (its own
+"Restore order (the exact inverse of the wrap order)" subsection) and the
+tag-presence ROUTING rule (its own "Restore routing" subsection). This
+section does not repeat either — it names the real, currently-shipped
+functions and components that actually run them, end to end, starting from
+§5.2's findability output and ending at a newly-passworded, live codex in
+the browser. Grounded directly against
+`packages/codex-arweave/src/panel/RestoreCodexWizard.tsx`,
+`packages/codex-arweave/src/library/flow.ts`'s `determineBackupSourceRouting`
+/`restoreCodexFromBackupEnvelope`, `packages/codex-core/src/codex/restoreSnapshot.ts`,
+and `packages/codex-ouronet/src/state/store.ts`'s `importRestoredCodex`,
+read directly while writing this section.
+
+**`RestoreCodexWizard`** is the single component that drives the whole
+pipeline, as one `useState<RestoreWizardStep>` string-union step machine
+(mirrors `CodexBackupArea.tsx`'s own phase-state-machine shape — not a new
+convention): `words` → `deriving` → `querying` → `list` → `fetching` →
+(§5.2's three steps above) → `ready` — a momentary decision point, not a
+rendered screen, that immediately routes on to exactly one of three next
+steps:
+
+- **`determineBackupSourceRouting(tags, "masterSeed")` resolves
+  `"default"`** → straight into `unlocking`, calling
+  `restoreCodexFromBackupEnvelope` immediately with no PIN. (§4's restore
+  steps 1–5 run here.)
+- **resolves `"pin"`** → `pin-required`, rendering §5.1's `PinKeypad`
+  (mode `"enter"`, `sourceLabel: "Master Seed"`). Submitting calls the
+  SAME `restoreCodexFromBackupEnvelope`, now with the typed PIN —
+  §4's PIN-route unwrap (the RSA-4096 keypair re-derived at the PIN's
+  position, `p`/`q` unwrapping the two DEKs) runs from here.
+- **resolves `"absent"`** → `unsupported`, an honest refusal ("this backup
+  wasn't protected under your Master Seed") rather than a silent hang or a
+  misleading error — this build's restore path is Master-Seed-only (§5.2),
+  so there is no second source to automatically fall back to yet.
+
+A rejection from EITHER the `"default"` or the `"pin"` call lands on the
+exact same rendered state (gated on an error message while
+`step === "unlocking"`) — a wrong PIN is never distinguished from any other
+unlock failure, and a retry replays the identical arguments via a ref
+(`lastUnlockAttemptRef`), never re-deriving or re-fetching anything §5.2
+already resolved.
+
+Once `restoreCodexFromBackupEnvelope` resolves, the wizard holds the fully
+plaintext export JSON string §4's step 5 produces — `step: "unlocked"`
+renders a new-password + confirm form (the SAME screen, not a separate
+step) before anything is persisted. Submitting a matching, non-empty
+password pair hands off to the actual import, in two stages run entirely
+OUTSIDE this component (the wizard's own job ends at "I have plaintext and
+a chosen password" — mirrors `backupCodexToLibrary`'s symmetric scope note
+in §4):
+
+1. **`buildSnapshotFromRestoredExport(parsed, opts)`** (`codex-core`) — the
+   exact structural REVERSE of the export writer's own snapshot→export
+   field mapping: `kadenaWallets`→`kadenaSeeds`, `ouronetWallets`→
+   `ouroAccounts`, the `foreignKeys` `{schemaVersion, keys}` block
+   unwrapped back to the bare array a live codex's slice actually is,
+   every optional array field defaulted to `[]` (never `undefined`).
+   **`consumerSettings`/`codexIdentity` are ALWAYS `{}`/`undefined` here,
+   unconditionally** — the deliberate, unchanged privacy decision
+   (`codec.ts`'s own `codexIdentity` allow-list) that a restored codex
+   never includes Codex Identity, explained end-to-end in §7 below.
+   `lastUpdatedAt` is stamped FRESH at call time, never carried over from
+   the export's own stale `exportedAt`. Accepts ONLY a `"1.3"` export —
+   throws rather than guessing at a `"1.2"` shape this transform never had
+   fields for.
+2. **`importRestoredCodex(plaintextExportJson, newPassword)`** (the
+   `codex-ouronet` store action) — persists the restored codex for the
+   first time, refusing outright (before any parse/decrypt/persist work)
+   if a restore is already in flight in this browser (a synchronous
+   checked-and-set guard, closing a TOCTOU window a bare state check would
+   otherwise leave open) or if the browser already holds ANY existing
+   codex data at all — checked against every field a restore would
+   actually clobber, not merely the two most obvious ones, since several
+   add-actions (Arweave seeds, pure keypairs, address-book/watch-list
+   entries) have no precondition on those two being non-empty. Once past
+   both guards: re-encrypts the three documented secret-ciphertext fields
+   from plaintext to the new password (`reencryptBackupSecretFields`, the
+   one function permitted to walk those field paths), transforms via step
+   1 above, then — before persisting ANYTHING — decrypts every
+   re-encrypted secret field back out under the new password and compares
+   it against the ORIGINAL plaintext captured at parse time, so a
+   corrupted re-encryption fails loudly at import time rather than
+   silently at first real use. Only after that round-trip check passes
+   does it persist the snapshot and authenticate under the new password —
+   the restore is genuinely done.
+
+## 7. On-chain identity registration and upload tracking
+
+Not a cryptographic procedure — `ouronet-ns.CODEX` is a real, deployed
+StoaChain/Pact smart-contract module, confirmed against mainnet by direct
+probe (not recalled from docs) during the session that built this
+tracking. Grounded directly against
+`packages/codex-ouronet/src/zbom/arweaveTracker.ts` and
+`packages/codex-ouronet/src/state/store.ts`'s `buildRegisterCodexIdentityTx`,
+read directly while writing this section.
+
+### 7.1 Scope boundary — registration itself is NOT this repo's job
+
+`ouronet-ns.CODEX.A_RegisterCodexIdentity` requires the `CODEX|ADMIN`
+keyset's co-signature — confirmed live: calling it with placeholder
+arguments against mainnet returns a real type-check error naming
+`codex-guard` as a `guard`-typed argument (not "no such member," proving
+the function and its 7-arg shape genuinely exist and are reachable).
+**Mnemosyne** (a separate, standalone codex-management web app — its own
+repo) is the only party holding that admin keyset. This repo's
+responsibility stops at `buildRegisterCodexIdentityTx`, which builds a
+CORRECT, submittable transaction SHAPE and nothing more:
+
+```
+module:   "ouronet-ns.CODEX"
+function: "A_RegisterCodexIdentity"
+args:     [patron, executor, identity.formatted, identity.standardPublicKey,
+           identity.smartPublicKey, { keys: [codexGuardPub], pred: "keys-all" },
+           registeredBy]
+```
+
+All 7 args are REQUIRED and positional — Pact calls have no optional
+trailing argument, so `registeredBy` (and the caller-supplied
+`patron`/`executor`, Mnemosyne's own accounts, which this app has no
+legitimate way to know or fabricate) are always present, never
+conditionally omitted. `identity.formatted` IS the composite `codex-id`
+the contract expects verbatim — no separate derivation. Submitting this
+built transaction, and supplying the real `patron`/`executor`, is entirely
+Mnemosyne's concern; this repo structurally cannot do it (it does not hold
+the admin keyset and never will).
+
+**Left explicitly unresolved, not guessed at:** whether
+`identity.standardPublicKey`/`smartPublicKey` (the 160-glyph DALOS
+encodings) are the exact representation the contract's "Canonical
+Standard/Smart Apollo pubkey material" wants, or a different encoding of
+the same key — a type-only mainnet probe cannot distinguish the two (every
+`string` argument type-checks identically regardless of content), and a
+wrong guess here is a wrong on-chain identity registration on a chain with
+no take-backs. This is Mnemosyne's/the owner's call, carried forward as an
+open question rather than silently resolved.
+
+### 7.2 Self-service recording — the part that actually ships as a feature
+
+Once an identity IS registered (by Mnemosyne, independently of this app),
+everything past that point is genuinely self-service — gated only by the
+codex's own rotatable guard, never admin-gated:
+
+- **`C_RecordArweaveUpload(patron, executor, codex-id, arweave-tx-id,
+  uploaded-bytes)`** appends one row to `CODEX|T|ArweaveTracker`. Built by
+  the pure `buildRecordArweaveUploadPactCode` (every string argument
+  validated against containing a `"`/`\`/control character before
+  interpolation — refusing to build the pact-code string at all rather
+  than risk one breaking out of its own string literal; `uploaded-bytes`
+  validated as a non-negative integer before being spliced in as a bare,
+  unquoted literal). The real app wiring (`ForeignChainsWiring.tsx`'s
+  `createRecordArweaveUpload`, signing via `useSignTransaction`'s
+  `CodexSigningStrategy.execute`) fires this ONLY after a backup has
+  ALREADY succeeded, and only when a fresh `isCodexIdentityRegisteredOnChain`
+  dry read (§7.3) confirms the identity is actually registered — never
+  speculatively, never blocking the backup's own success, and never
+  surfacing a recording failure as though the backup itself had failed
+  (a failed recording attempt is logged as a dismissable secondary notice
+  only).
+- **`UR_AWT|ListByCodex(codex-id)`** (`listArweaveUploadsOnChain`) reads
+  every tracked row back for a codex-id — confirmed live against mainnet
+  (`SUCCESS: []` for a fresh id). The CodexID page's history area
+  (`CodexUploadHistoryArea`) renders this as a real, honest list when
+  rows exist, and an explicit "no uploads tracked on-chain yet" state
+  (DISTINCT from "not registered," §7.3) when the list is legitimately
+  empty.
+
+### 7.3 `UR_CIX|DataOrNull` — the sentinel object, not Pact `null`
+
+**The single easiest fact in this whole tracker to get wrong, and the one
+this project's own build session got wrong on a first pass before
+correcting it against the real `.pact` source:** `UR_CIX|DataOrNull`
+does NOT resolve Pact's `null` for an absent/unregistered codex-id. It
+always resolves an ALWAYS-PRESENT sentinel object, carrying an
+`is-registered` field that is `false` for an absent codex-id and `true`
+for a registered one. **A reader checking `=== null` instead of reading
+`.["is-registered"]` would silently treat every unregistered codex as
+registered** — exactly backwards from the intended honest-degradation
+behavior. `isCodexIdentityRegisteredOnChain` (`arweaveTracker.ts`) checks
+the field, never a null-equality comparison, and this is the one place in
+this document worth a prominent, explicit callout rather than a footnote —
+the mistake is easy to make again in a future reimplementation precisely
+because "DataOrNull" SOUNDS like it should return `null`.
+
+A dry read that fails outright (network error, timeout — a genuine
+transport-level rejection, not a `status: "failure"` response) also
+resolves `false`/`[]` for `isCodexIdentityRegisteredOnChain`/
+`listArweaveUploadsOnChain` respectively, never throws — both wrap their
+underlying `pactRead` call in a try/catch for exactly this reason, so "I
+cannot confirm this codex is registered" and "this codex is confirmed
+unregistered" are handled identically (both degrade to the same honest
+default), while a genuinely malformed/unexpected response shape is the
+only other input either function ever sees.
