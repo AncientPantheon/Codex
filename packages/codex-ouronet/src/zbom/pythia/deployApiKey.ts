@@ -44,9 +44,9 @@ export const DEPLOY_API_KEY_KEY = "TS01-C4.PYTHIA|C_DeployApiKey";
 
 /**
  * Full INFO for a Pythia deploy — reads `INFO_PYTHIA|DeployApiKey` AND resolves
- * the STOA-split target accounts (`kadena.kadena-targets`) to their k:/c:
+ * the STOA-split target accounts (`stoa.stoa-targets`) to their k:/c:
  * payment addresses in one `let*` read (mirror of `getRegisterStoicTagInfo`).
- * `info.kadena.kadena-split` = amounts; used for the patron's `coin.TRANSFER`.
+ * `info.stoa.stoa-split` = amounts; used for the patron's `coin.TRANSFER`.
  */
 export async function getDeployApiKeyInfo(
   p: DeployApiKeyParams,
@@ -60,7 +60,7 @@ export async function getDeployApiKeyInfo(
     const pactCode =
       `(let*` +
       `  ((info ${infoCall})` +
-      `   (receivers (map (${namespace}.DALOS.UR_AccountStoa) (at "kadena-targets" (at "kadena" info)))))` +
+      `   (receivers (map (${namespace}.DALOS.UR_AccountStoa) (at "stoa-targets" (at "stoa" info)))))` +
       `  { "info": info, "receivers": receivers })`;
     const response = await pactRead(pactCode, { tier: "T5" });
     if (response?.result && response.result.status !== "failure") {

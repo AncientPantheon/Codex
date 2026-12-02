@@ -50,7 +50,11 @@ import { SendKadenaModal } from "../internal/SendKadenaModal.js";
 import type { IStoaChainSeed } from "../../types/entities.js";
 import { useCodexStore } from "../../provider/index.js";
 import type { CodexStoreState } from "../../state/index.js";
-import { masterChainwebSeedName } from "@ancientpantheon/codex-core";
+import {
+  masterChainwebSeedName,
+  resolveMasterChainwebSeed,
+  isMigrationSealed,
+} from "@ancientpantheon/codex-core";
 
 const MONO = "var(--codex-font-mono, 'JetBrains Mono', ui-monospace, monospace)";
 const ADDR_PREFIXES = ["k:", "u:", "c:", "w:"];
@@ -208,6 +212,56 @@ const SendGlyph = ({ style }: { style?: React.CSSProperties }) => (
 
 interface AddrEntry { address: string; sublabel: string; watchId?: string }
 interface AddrGroup { id: string; name: string; color: string; entries: AddrEntry[] }
+
+/**
+ * This tab's seed-group NAMER, carrying the codex's settled master identity.
+ *
+ * The three-argument `masterChainwebSeedName(i, isPrime, seed.name)` this
+ * replaces is purely positional — `isPrime === true || i === 0` — and
+ * `isPrime` is PROVENANCE: a non-deletion flag stamped on the seed that
+ * kickstarted the codex, which nothing on the Chainweb side ever clears. So
+ * once the eligibility wizard settled a DIFFERENT seed as the Master Chainweb
+ * Seed, the DISPLACED seed's group kept the master heading while the real
+ * master's group read only its stored name. On the tab a user reads addresses
+ * and balances off, that points funds-relevant attention at the wrong seed.
+ *
+ * The RULE itself stays in codex-core, shared with the Ouronet-account and
+ * ArWeave faces; what this hook contributes is the three facts a pure per-row
+ * helper cannot see — the RESOLVED master id (never the raw
+ * `codexMasterSeed.chainwebSeedId`: the resolver owns the dangling
+ * fall-through, which a helper with no seed list cannot), the master row for
+ * the displacement history behind `FORMER_MASTER_CHAINWEB_SEED`, and the SEAL
+ * that `isFormerMasterChainwebSeed` fails CLOSED without.
+ *
+ * Until the seal this passes `null` and the answer is byte-identical to the
+ * positional one — the same gate `OuronetAccountsTab`'s own
+ * `useMasterOuronetIdentity` applies on the account face (*"the designation
+ * follows the SEAL, not the finalize"*), which is what keeps a never-migrated
+ * (and a finalized-but-unapplied) codex reading exactly as it always has.
+ *
+ * File-local, like that Ouronet-face twin: what must not be duplicated is the
+ * naming rule, and that lives in codex-core.
+ */
+function useMasterChainwebSeedNamer(
+  seeds: readonly IStoaChainSeed[],
+): (index: number, seed: IStoaChainSeed) => string {
+  const store = useCodexStore();
+  const codexMasterSeed = store((s: CodexStoreState) => s.codexMasterSeed);
+  const migrationProgress = store((s: CodexStoreState) => s.migrationProgress);
+  return useMemo(() => {
+    const sealed = isMigrationSealed(migrationProgress);
+    const settledMasterChainwebSeedId = sealed
+      ? (resolveMasterChainwebSeed(seeds, codexMasterSeed?.chainwebSeedId)?.id ?? null)
+      : null;
+    return (index, seed) =>
+      masterChainwebSeedName(index, seed.isPrime, seed.name, {
+        seedId: seed.id,
+        settledMasterChainwebSeedId,
+        masterSeedRow: codexMasterSeed ?? null,
+        migrationProgress: migrationProgress ?? null,
+      });
+  }, [seeds, codexMasterSeed, migrationProgress]);
+}
 
 /**
  * The mobile Codex list's fixed-size-row pagination engine — round 11
@@ -1251,12 +1305,19 @@ export function StoaAccountsTab({
   const [chainSort, setChainSort] = useState<"number" | "amount">("number");
   const [mobileActiveModal, setMobileActiveModal] = useState<null | "transfer" | "stake" | "unstake" | "collect" | "send" | "send-kadena">(null);
 
+  /** Resolved ONCE against the whole seed list — see
+   *  {@link useMasterChainwebSeedNamer} — so two groups can never both claim
+   *  the master heading. */
+  const nameSeed = useMasterChainwebSeedNamer(seeds);
+
   // Build the codex groups (one per seed + a Pure Key Pairs group).
   const groups = useMemo(() => {
     const out: AddrGroup[] = [];
     seeds.forEach((seed: IStoaChainSeed, i) => {
-      const isPrime = seed.isPrime === true || i === 0;
-      const name = masterChainwebSeedName(i, isPrime, seed.name);
+      // NOT the positional `masterChainwebSeedName(i, seed.isPrime === true ||
+      // i === 0, seed.name)` this replaced: that named the DISPLACED seed on
+      // every settled codex (see `useMasterChainwebSeedNamer`).
+      const name = nameSeed(i, seed);
       const color = SEED_TYPE_COLOR[seed.seedType] ?? "#ec4899";
       out.push({
         id: seed.id,
@@ -1274,7 +1335,7 @@ export function StoaAccountsTab({
       });
     }
     return out;
-  }, [seeds, keypairs]);
+  }, [seeds, keypairs, nameSeed]);
 
   const codexAddresses = useMemo(() => groups.flatMap((g) => g.entries.map((e) => e.address)), [groups]);
   const codexAddressSet = useMemo(() => new Set(codexAddresses), [codexAddresses]);

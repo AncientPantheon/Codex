@@ -16,7 +16,7 @@ import type {
 import { DEFAULT_UI_SETTINGS } from "../types/entities.js";
 import type { CodexAdapter, CodexSnapshot } from "../adapters/types.js";
 import type { MasterKeyLock, CodexMasterSeed, MigrationProgress, MigrationSelection, MigrationCommitRecord, MigrationExecutionStep, MigrationPendingPlan, ForeignKeyEntry } from "@ancientpantheon/codex-core";
-import { arweaveSeedLock, isMigrationSealed, recordFormerMasterIds } from "@ancientpantheon/codex-core";
+import { arweaveSeedLock, chainwebSeedLock, isMigrationSealed, ouronetAccountLock, recordFormerMasterIds, resolveMasterChainwebSeed, resolveMasterOuronetAccount } from "@ancientpantheon/codex-core";
 import { computeMasterKeyLockDelta } from "./masterKeyLockDelta.js";
 import type { MasterKeyLockDelta } from "./masterKeyLockDelta.js";
 import {
@@ -421,6 +421,11 @@ export interface CodexStoreActions {
    * EQUALITY-GATED: re-recording an identical selection is a no-op and does
    * not touch the adapter, so re-rendering or re-picking the same option
    * cannot churn the codex (or bump `lastUpdatedAt` and mark it dirty).
+   *
+   * A SEALED migration is a no-op too, for the same reason and then some:
+   * this action rebuilds the row, so on a sealed codex it used to drop
+   * `appliedAt` (the seal itself) and PERSIST that — see the implementation
+   * for why it returns rather than throwing like `recordMigrationPending`.
    */
   recordMigrationSelection(selection: MigrationSelection): Promise<void>;
   /** Move the recorded run from stage 1 into stage 2. */
@@ -1540,10 +1545,39 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
             lastUpdatedDevice: migrated.lastUpdatedDevice,
             ready: true,
             dirty: false,
-            // First account is the default active. Consumers can override
-            // via setActiveOuroAccount() after init.
-            activeOuroAccountId: migrated.ouroAccounts[0]?.id ?? null,
-            activeStoaChainWalletId: migrated.kadenaSeeds[0]?.id ?? null,
+            // The codex opens on its SETTLED MASTER IDENTITY, with array
+            // position only as the last-resort fallback. Reading
+            // `ouroAccounts[0]`/`kadenaSeeds[0]` opened a settled (migrated,
+            // permaweb-eligible) codex on the DISPLACED legacy prime —
+            // "Initial Seed" — instead of the Codex Ouronet Master, on every
+            // single load; and because this is the STORE rather than a view,
+            // it mis-selected for every surface that reads the active ids at
+            // once, not one tab.
+            //
+            // Both ids resolve against `migrated.codexMasterSeed` — the same
+            // post-migration snapshot the two lists themselves come from
+            // (above), so the identity and the list it indexes can never be
+            // read from different loads. Note this differs from
+            // `primeAlignment`, which is sourced from the raw `snap` because
+            // no migration transforms it and `applyMigrations`' declared
+            // return type does not know the field; `codexMasterSeed` IS a
+            // declared field and is already hydrated from `migrated` above.
+            //
+            // Deliberately NOT seal-gated: see both resolvers' headers —
+            // "which account/seed is the master" must answer on an unsealed
+            // codex too, and a gate here would pin both ids right back to
+            // position 0 for every codex that has not sealed. Consumers can
+            // still override via setActiveOuroAccount() after init.
+            activeOuroAccountId:
+              resolveMasterOuronetAccount(
+                migrated.ouroAccounts,
+                migrated.codexMasterSeed?.ouroAccountId
+              )?.id ?? null,
+            activeStoaChainWalletId:
+              resolveMasterChainwebSeed(
+                migrated.kadenaSeeds,
+                migrated.codexMasterSeed?.chainwebSeedId
+              )?.id ?? null,
           });
         } catch (e) {
           set({
@@ -1844,6 +1878,38 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
 
       async recordMigrationSelection(selection: MigrationSelection) {
         const current = get().migrationProgress;
+        /**
+         * A SEALED row is immutable — and this action is the one writer that
+         * did not know it. It REBUILDS the row from scratch (below), carrying
+         * `startedAt`, `committed` and `execution` and nothing else, so
+         * `appliedAt` — which IS the seal — and `pending` were dropped,
+         * `stage` fell back to `"selection"`, and that got PERSISTED. Every
+         * other writer here spreads `...current`; `recordMigrationPending`
+         * rebuilds too and guards itself. This was the sole outlier.
+         *
+         * Reaching the wizard's review step completes the selection, which
+         * fires `recordSelectionIfComplete` → here, so ORDINARY NAVIGATION
+         * un-sealed the codex on disk: every seal-gated designation reverted
+         * to the legacy positional arrangement, and Apply became offerable
+         * again — a SECOND displacement, which the owner's invariant forbids
+         * (*"displacements can only happen once, because only once we can
+         * apply the pending settings"*).
+         *
+         * A RETURN, not `recordMigrationPending`'s throw, on the caller's
+         * evidence: that action is an explicit user command that replaces the
+         * plan, while this one is fired from the wizard's
+         * account/payment/guard `onChoose` handlers as
+         * `void actions.recordMigrationSelection(...).catch(() => {})`,
+         * explicitly because *"a failed record must never block the user from
+         * continuing"*. A throw there is swallowed — it would tell nobody
+         * anything while making the action hostile to a hub consumer that
+         * does not wrap it. And there is nothing to record: a sealed row's
+         * selection is the record of what WAS applied. Returning early is the
+         * same idiom `beginMigrationCommit`, `recordMigrationCommit` and
+         * `completeMigration` already use for "nothing to do", and it leaves
+         * the adapter untouched, so a sealed codex is not even marked dirty.
+         */
+        if (isMigrationSealed(current)) return;
         // Equality gate — see the declaration's doc comment.
         if (
           current?.stage === "selection" &&
@@ -2021,17 +2087,78 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
 
       async deleteStoaChainSeed(id: string) {
         const target = get().kadenaSeeds.find((s) => s.id === id);
-        // v0.2.0 §6.2: prime seed is structurally unremovable.
-        if (target?.isPrime) {
+        /**
+         * THE Master Chainweb Seed guard — the Chainweb-face twin of
+         * `deleteArweaveSeed` below, and for the same reason: the rule lives
+         * in ONE place (`chainwebSeedLock`), which the medallion that
+         * withholds the delete control reads too, so the UI cannot promise a
+         * deletion this guard refuses (parity:
+         * tests/state-locked-entities-parity.test.ts).
+         *
+         * It replaces two checks that between them did not name the master:
+         *
+         *  - `target?.isPrime` — v0.2.0 §6.2, kept VERBATIM inside the
+         *    predicate. `isPrime` is PROVENANCE, not identity: on a codex
+         *    whose `primeAlignment` is already `"aligned"`,
+         *    `ensurePrimeSeedAccountPairingAndPromote` refuses to run (the
+         *    lock-in rule, :2702), so the flag never moves and the seed the
+         *    wizard settled as master never gets it. The protected row and
+         *    the master row are then different seeds.
+         *  - the `masterKeyLocks` registry — also kept verbatim, also not an
+         *    identity: it names only the seeds whose positions
+         *    `secureMasterAccount` managed to match the master's payment and
+         *    guard public keys back to, and an unresolved key locks nothing.
+         *
+         * So `deleteStoaChainSeed(settledMasterSeedId)` used to succeed, and
+         * it does not stop at the seed: the cascade below removes every
+         * derived ouro account that is not `isPrime`, and leaves the master's
+         * own account orphaned on a `parentSeedId` that no longer resolves
+         * while `codexMasterSeed.chainwebSeedId` still names the deleted row.
+         *
+         * ## Why the settled id is NOT seal-gated here
+         *
+         * The DESIGNATION is seal-gated — *"Only when sealing we get to see
+         * the new designations"* — and every display surface gates itself
+         * accordingly. Protection is not a designation. `codexMasterSeed` is
+         * written at the wizard's finalize (Write 2) and from that instant
+         * the codex's Chainweb face POINTS at this seed; between finalize and
+         * Apply the keys are already load-bearing and the pending migration
+         * is resumable against exactly that row. A guard that waited for the
+         * seal would leave precisely that window open — and the window is
+         * where a half-finished migration is most likely to be poked at.
+         *
+         * Nothing legitimate is blocked by refusing earlier: a codex that has
+         * never finalized carries NO `codexMasterSeed` row at all, so this
+         * branch cannot fire on it (the never-migrated behaviour is
+         * byte-identical, pinned by
+         * tests/state-delete-settled-master-chainweb-seed.test.ts), and after
+         * finalize the only seed it protects is the one the codex has just
+         * declared its master. `deleteArweaveSeed` reads its own settled id
+         * ungated for the same reason.
+         *
+         * The RAW `codexMasterSeed.chainwebSeedId` is passed, never
+         * `resolveMasterChainwebSeed`'s answer: that resolver falls through to
+         * `isPrime` and then to POSITION 0, and a refusal may not rest on an
+         * insertion-ordered index — adding a seed would move the protection
+         * onto a different row. See `arweaveSeedLock`: *"a display may guess;
+         * a refusal may not."*
+         */
+        const seedLock = chainwebSeedLock(
+          target,
+          get().masterKeyLocks,
+          get().codexMasterSeed?.chainwebSeedId
+        );
+        if (seedLock) {
+          // The registry reasons carry their own error, which names the
+          // position-level remedy (re-run Secure Master Account). Every
+          // identity reason — the prime seed, the settled master, the
+          // displaced former master — is a `CodexPrimeSeedProtectedError`,
+          // whose message is already phrased in terms of the
+          // MASTER_CHAINWEB_SEED rather than the word "prime".
+          if (seedLock.reason === "master-payment-key" || seedLock.reason === "master-guard-key") {
+            throw new CodexMasterKeyLockedError(id, null, seedLock.reason);
+          }
           throw new CodexPrimeSeedProtectedError(id);
-        }
-        // A seed holding ANY lock is undeletable — otherwise deleting the
-        // seed would remove the locked position by the back door, and this
-        // action additionally CASCADE-deletes the seed's derived ouro
-        // accounts, so the blast radius is wider than the position itself.
-        const held = get().masterKeyLocks.find((l) => l.seedId === id);
-        if (held) {
-          throw new CodexMasterKeyLockedError(id, null, held.reason);
         }
         const nextSeeds = get().kadenaSeeds.filter((s) => s.id !== id);
 
@@ -2570,18 +2697,57 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
 
       async deleteOuroAccount(id: string) {
         const target = get().ouroAccounts.find((a) => a.id === id);
-        if (target?.isPrime) {
+        /**
+         * The account face's delete guard, stated ONCE — `ouronetAccountLock`
+         * — in the same move `deleteStoaChainSeed` and `deleteArweaveSeed`
+         * already make, so the medallion that hides this control and the
+         * refusal cannot drift (parity:
+         * tests/state-locked-entities-parity.test.ts).
+         *
+         * Two rules are unchanged and simply live inside the predicate now,
+         * in this exact order:
+         *
+         *  1. `isPrime` (spec §B2);
+         *  2. the non-removable-account invariant
+         *     (docs/work/arweave-non-removable-account/design.md) — a
+         *     LOCAL-FLAG-ONLY, synchronous check with no network access. A
+         *     known-true flag blocks deletion unconditionally and has no
+         *     override (the `allowDeletingArweaveEncryptedAccounts` UiSettings
+         *     override only ever suppresses the separate chain-query safety
+         *     net in codex-arweave, never this local check).
+         *
+         * THE THIRD is new, and closes the account-face twin of the hole
+         * `deleteStoaChainSeed` had: `codexMasterSeed.ouroAccountId`, the
+         * codex's settled Codex Ouronet Master. `isPrime` did not cover it —
+         * that flag only reaches the master when the migration's Write 1
+         * promotes it, and `ensurePrimeSeedAccountPairingAndPromote` REFUSES
+         * to run on an already-aligned codex (:2702), so on exactly the
+         * codices that ran the wizard late the flag stays with the legacy
+         * account and the master carries nothing. Deleting it left
+         * `codexMasterSeed` naming an account that no longer exists while
+         * `describeCodexMasterSeed` still reported that face established.
+         *
+         * `state-locked-entities-parity.test.ts` had this listed as a
+         * UI-level widening *"so that closing one of them later is a
+         * deliberate edit to this table and not a silent surprise"*; this is
+         * that edit. Not seal-gated, for the reason spelled out in full on
+         * `deleteStoaChainSeed`: a designation follows the seal, a REFUSAL
+         * follows the row, and the finalize→Apply window is where a
+         * half-finished migration is most likely to be poked at. The
+         * `isCodexIdHalf` input is deliberately NOT supplied — the store has
+         * no CodexID knowledge, and it stays the UI-level widening it is.
+         */
+        const accountLock = ouronetAccountLock(target, {
+          masterAccountId: get().codexMasterSeed?.ouroAccountId,
+        });
+        if (accountLock) {
+          if (accountLock.reason === "arweave-encryption-upload") {
+            throw new CodexArweaveEncryptionProtectedError(id);
+          }
+          // `codex-prime-account` and `settled-master-account` alike:
+          // `CodexPrimeProtectedError`'s own message already says "is the
+          // Codex Ouronet Master account and cannot be deleted".
           throw new CodexPrimeProtectedError(id);
-        }
-        // Non-removable-account invariant (docs/work/arweave-non-removable-
-        // account/design.md) — LOCAL-FLAG-ONLY check, synchronous, no
-        // network access. A known-true flag blocks deletion
-        // unconditionally; there is no override for this check (the
-        // `allowDeletingArweaveEncryptedAccounts` UiSettings override only
-        // ever suppresses the separate chain-query safety net in
-        // codex-arweave, never this local check).
-        if (target?.hasEncryptedArweaveUpload === true) {
-          throw new CodexArweaveEncryptionProtectedError(id);
         }
         const next = get().ouroAccounts.filter((a) => a.id !== id);
         set({ ouroAccounts: next });

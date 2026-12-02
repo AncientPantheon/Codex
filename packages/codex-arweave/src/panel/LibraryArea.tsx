@@ -11,7 +11,15 @@
 //
 // `arweave-upload-encryption` (T6) — decrypt-on-download. Every entry gets a
 // "Download" action alongside the existing "Open" link (additive — Open is
-// unchanged). For a public entry (no `Codex-Encrypted` tag, or `"false"`) the
+// unchanged). WHICH of three routes a download takes is decided from the tags
+// alone, by `resolveDownloadRoute` (see its own doc comment — the
+// §4-backup-envelope stamp is checked FIRST and overrides `Codex-Encrypted`,
+// which is what keeps already-posted backups correctly interpretable). A
+// backup-envelope entry is REFUSED with
+// `CANNOT_DOWNLOAD_BACKUP_ENVELOPE_MESSAGE` before anything is even fetched:
+// its bytes are ciphertext under a procedure this button has no key material
+// for, and handing them over as a file would present ciphertext as the user's
+// codex. For a public entry (no `Codex-Encrypted` tag, or `"false"`) the
 // download is just the bytes served at the SAME `openUrl` URL the Open link
 // already uses, handed to the user via a Blob/`<a download>` click — no
 // behavior change to what Open already does, only a second, explicit
@@ -130,6 +138,13 @@ import type { ArweaveSeedAccountSource } from "./ArweaveSeedsArea.js";
 const TAG_CODEX_ENCRYPTED = "Codex-Encrypted";
 const TAG_CODEX_ENCRYPTOR = "Codex-Encryptor";
 
+/** `Codex-Backup-Encryption-Version` — the codex-backup dual-key ENVELOPE
+ *  procedure's version stamp (`ARWEAVE_TAG_SCHEMA.md` §4), a version axis
+ *  wholly independent of `Codex-Encryption-Version`. Read here, never
+ *  posted (this module READS tags only — same duplication rationale as the
+ *  two constants above, and as `library/flow.ts`'s own `TAG_CODEX_PATH`). */
+const TAG_CODEX_BACKUP_ENCRYPTION_VERSION = "Codex-Backup-Encryption-Version";
+
 /** The app-metadata tag carrying a bundled file item's relative path — the
  *  closest thing to an "original filename" this tag schema carries today.
  *  Same literal `library/flow.ts` already duplicates from arweave-core's
@@ -150,6 +165,45 @@ const IV_BYTE_LENGTH = 12;
  *  matches the entry's `Codex-Encryptor` tag, or a `null`/empty reveal. */
 export const CANNOT_DECRYPT_ENCRYPTOR_MESSAGE =
   "This codex doesn't hold the account that encrypted this upload.";
+
+/** Surfaced instead of a download when an entry's bytes are a codex-backup
+ *  ENVELOPE (`ARWEAVE_TAG_SCHEMA.md` §4). Deliberately names what the item is
+ *  and where it is handled, and deliberately does NOT mention an encryptor
+ *  account: a backup envelope has none, and §3's account-decrypt path is a
+ *  different feature whose error text would be actively misleading here. */
+export const CANNOT_DOWNLOAD_BACKUP_ENVELOPE_MESSAGE =
+  "This is a codex-backup envelope, not a file: its bytes are opaque ciphertext that only the " +
+  "codex restore flow can open (with your Master Seed or your Codex Identity). Downloading it " +
+  "here would just save the ciphertext.";
+
+/** Which decrypt procedure (if any) an entry's bytes were produced by —
+ *  resolved from tags ALONE, the way a reader of permanent data must. */
+export type LibraryDownloadRoute = "public" | "account-encrypted" | "backup-envelope";
+
+/**
+ * The ONE place this package turns an upload's tags into "which procedure
+ * produced these bytes". Exported so the rule has a single implementation
+ * (and its own specs) rather than living inline in a click handler.
+ *
+ * ORDER IS LOAD-BEARING. The §4 backup-envelope PROCEDURE STAMP is checked
+ * FIRST, and it overrides `Codex-Encrypted` outright: every codex-backup
+ * posted before the encryption-marker fix carries `Codex-Encrypted: "false"`
+ * — wrong, permanent, and impossible to re-tag — while having carried
+ * `Codex-Backup-Encryption-Version` since the envelope itself shipped. Keying
+ * on the stamp is therefore what keeps those already-posted blobs correctly
+ * interpretable, and it is equally correct for the newly-posted ones (which
+ * say `"true"`). Keying on `Codex-Encrypted` instead would route an old blob
+ * to "public" (handing the user raw ciphertext as if it were their codex) and
+ * a new one into §3's ACCOUNT-decrypt path, which cannot apply: a backup
+ * envelope is unlocked by the codex's own seed/identity material, never by an
+ * encrypting account's key.
+ */
+export function resolveDownloadRoute(tags: readonly Tag[]): LibraryDownloadRoute {
+  if (tagValue(tags, TAG_CODEX_BACKUP_ENCRYPTION_VERSION) !== undefined) {
+    return "backup-envelope";
+  }
+  return tagValue(tags, TAG_CODEX_ENCRYPTED) === "true" ? "account-encrypted" : "public";
+}
 
 /** The gold accent this package's own established visual language uses
  *  (`ArweaveAccountsArea.tsx`/`PureKeysArea.tsx`/`UploadWizard.tsx`'s own
@@ -1092,14 +1146,19 @@ export function LibraryArea(props: LibraryAreaProps): React.ReactElement {
    */
   const downloadEntry = useCallback(
     async (entry: LibraryEntry): Promise<void> => {
-      const isEncrypted = tagValue(entry.tags, TAG_CODEX_ENCRYPTED) === "true";
+      const route = resolveDownloadRoute(entry.tags);
+      // Refused BEFORE the fetch: there is nothing this button can usefully
+      // do with a backup envelope, so it does not even pull the bytes down.
+      if (route === "backup-envelope") {
+        throw new Error(CANNOT_DOWNLOAD_BACKUP_ENVELOPE_MESSAGE);
+      }
       const url = openUrl(entry.id, { pool });
       const doFetch = fetchFn ?? fetch;
       const response = await doFetch(url);
       const raw: Uint8Array<ArrayBuffer> = new Uint8Array(await response.arrayBuffer());
 
       let plaintext: Uint8Array<ArrayBuffer>;
-      if (!isEncrypted) {
+      if (route === "public") {
         plaintext = raw;
       } else {
         const encryptorAddress = tagValue(entry.tags, TAG_CODEX_ENCRYPTOR);

@@ -20,6 +20,11 @@
  *  produce this; the `"ok"` variant is exactly `readablePreview`'s return
  *  shape, so it lives here rather than as two independently-editable copies
  *  (the exact drift risk this module exists to close — see module doc). */
+import {
+  readIgnisCost,
+  IGNIS_COST_UNREADABLE_NOTE,
+} from "../debouncer/parseIgnisInfo.js";
+
 export type Preview =
   | { state: "idle" }
   | { state: "loading" }
@@ -40,8 +45,20 @@ export function readablePreview(data: unknown): { text: string; ignis: string | 
     ? pre.join("\n")
     : JSON.stringify(data).slice(0, 300);
 
-  const costs = record["ignis"] as Record<string, unknown> | undefined;
-  const need = costs?.["ignis-need"] as { decimal?: unknown } | string | number | undefined;
+  // The IGNIS cost comes from the validating boundary, not an optional chain
+  // through `record["ignis"]["ignis-need"]`: a renamed block used to read as
+  // `undefined` here, which this card renders as NO cost line at all — a
+  // priced operation silently previewing as unpriced. `needRaw` (not `need`)
+  // is formatted, because this card shows the chain's own decimal rendering
+  // verbatim and `"1.0"` must not come back as `"1"`.
+  const cost = readIgnisCost(data);
+  if (cost.status === "unreadable") {
+    // No figure to show and no silence either: the card already renders
+    // `text`, so the honest sentence goes there. Nothing throws — this runs
+    // inside a hover render.
+    return { text: `${String(text)}\n${IGNIS_COST_UNREADABLE_NOTE}`, ignis: null };
+  }
+  const need = cost.needRaw as { decimal?: unknown } | string | number | undefined;
   const ignis =
     need === undefined || need === null
       ? null

@@ -295,7 +295,7 @@ import {
 } from "./seedDashboard.js";
 import { SeedRevealModal } from "./SeedRevealModal.js";
 import { AccountSeedRevealModal } from "./AccountSeedRevealModal.js";
-import { OURONET_CODEX_MASTER, MASTER_CHAINWEB_SEED, MASTER_ARWEAVE_SEED, masterChainwebSeedName, toPersistableAccountSelection, CODEX_MASTER_SEED } from "@ancientpantheon/codex-core";
+import { OURONET_CODEX_MASTER, MASTER_CHAINWEB_SEED, MASTER_ARWEAVE_SEED, masterChainwebSeedName, resolveMasterChainwebSeed, isMigrationSealed, toPersistableAccountSelection, CODEX_MASTER_SEED } from "@ancientpantheon/codex-core";
 import type { MigrationSelection, MigrationCommitRecord, ForeignKeyEntry } from "@ancientpantheon/codex-core";
 
 /** The wizard's own page/step union — `"intro"`, `"account"`, `"payment"`,
@@ -2820,14 +2820,34 @@ type MasterKeyPreview =
   | { status: "error"; message: string };
 
 /**
+ * Names ONE Chainweb seed row for the codex this wizard is running on. Built
+ * ONCE, in the main component beside its other store reads (search
+ * `masterChainwebSeed, nameSeed` for the one definition and the full rationale),
+ * and threaded down as a required prop from there.
+ *
+ * A prop rather than a second store read inside each step: every step in this
+ * file is presentational by discipline (see {@link PaymentStep}'s own doc
+ * comment), the main component is the only store reader (see its `codexStore`
+ * block), and REQUIRED means no step can silently fall back to the positional
+ * rule this exists to replace.
+ */
+type ChainwebSeedNamer = (index: number, seed: IStoaChainSeed) => string;
+
+/**
  * Where a public key actually lives in this codex - which seed, which
  * position. This is the "and its ties" half of the owner's ask: showing a
  * bare 64-hex payment key says nothing about what deleting a seed would
  * cost you.
+ *
+ * `nameSeed` is the codex's own namer, not `masterChainwebSeedName` applied
+ * positionally: on a settled codex the positional call named the DISPLACED
+ * seed the Master Chainweb Seed, so the ties sentence told the owner their
+ * master's payment key came out of a seed that no longer holds the role.
  */
 function findKeyTies(
   seeds: readonly IStoaChainSeed[],
   publicKey: string,
+  nameSeed: ChainwebSeedNamer,
 ): { seedId: string; seedName: string; position: number } | null {
   for (let i = 0; i < seeds.length; i++) {
     const seed = seeds[i]!;
@@ -2835,7 +2855,7 @@ function findKeyTies(
       if (acc.publicKey === publicKey) {
         return {
           seedId: seed.id,
-          seedName: masterChainwebSeedName(i, seed.isPrime, seed.name),
+          seedName: nameSeed(i, seed),
           position: acc.index,
         };
       }
@@ -3401,12 +3421,17 @@ function CurrentGuardBlock({
  */
 function CustomKeysetEditor({
   allSeeds,
+  nameSeed,
   pureKeypairs,
   selectedKeys,
   pred,
   onChange,
 }: {
   allSeeds: readonly IStoaChainSeed[];
+  /** This codex's seed namer — see {@link ChainwebSeedNamer}. The headings and
+   *  per-key labels below are what a GUARD is picked from, so "Master Chainweb
+   *  Seed - Key #1" has to mean the settled master's position 1. */
+  nameSeed: ChainwebSeedNamer;
   /** Pure keypairs join the seed-derived keys below, each still its OWN
    *  individually selectable checkbox — a predicate (e.g. keys-2-of-3)
    *  needs real, distinct public keys, so a pure keypair can never
@@ -3426,13 +3451,16 @@ function CustomKeysetEditor({
   // contributes no group, same as the flat list contributed nothing for it.
   const groups: { name: string; rows: { publicKey: string; label: string }[] }[] = [
     ...allSeeds
-      .map((seed, i) => ({
-        name: masterChainwebSeedName(i, seed.isPrime, seed.name),
-        rows: (seed.accounts ?? []).map((acc) => ({
-          publicKey: acc.publicKey,
-          label: `${masterChainwebSeedName(i, seed.isPrime, seed.name)} - Key #${acc.index}`,
-        })),
-      }))
+      .map((seed, i) => {
+        const name = nameSeed(i, seed);
+        return {
+          name,
+          rows: (seed.accounts ?? []).map((acc) => ({
+            publicKey: acc.publicKey,
+            label: `${name} - Key #${acc.index}`,
+          })),
+        };
+      })
       .filter((g) => g.rows.length > 0),
     // Labelled using the same vocabulary `identifyKeySource` (`keySource.ts`)
     // already established for a pure keypair's own label, rather than
@@ -3876,12 +3904,16 @@ function GuardVariantA({
   choice,
   onChoose,
   allSeeds,
+  nameSeed,
   pureKeypairs,
 }: {
   preview: MasterKeyPreview;
   choice: LegacyPrimeMigrationGuardChoice | null;
   onChoose: (c: LegacyPrimeMigrationGuardChoice) => void;
   allSeeds: readonly IStoaChainSeed[];
+  /** Threaded straight through to `CustomKeysetEditor` — see
+   *  {@link ChainwebSeedNamer}. */
+  nameSeed: ChainwebSeedNamer;
   pureKeypairs: readonly IPureKeypair[];
 }): React.ReactElement {
   const isKeep = choice?.kind === "keep";
@@ -3984,6 +4016,7 @@ function GuardVariantA({
             />
             <CustomKeysetEditor
               allSeeds={allSeeds}
+              nameSeed={nameSeed}
               pureKeypairs={pureKeypairs}
               selectedKeys={
                 choice?.kind === "update-keyset-custom" || choice?.kind === "custom" ? choice.keys : []
@@ -4013,6 +4046,7 @@ function GuardVariantB({
   choice,
   onChoose,
   allSeeds,
+  nameSeed,
   pureKeypairs,
   describeKeyset,
 }: {
@@ -4020,6 +4054,9 @@ function GuardVariantB({
   choice: LegacyPrimeMigrationGuardChoice | null;
   onChoose: (c: LegacyPrimeMigrationGuardChoice) => void;
   allSeeds: readonly IStoaChainSeed[];
+  /** Threaded straight through to `CustomKeysetEditor` — see
+   *  {@link ChainwebSeedNamer}. */
+  nameSeed: ChainwebSeedNamer;
   pureKeypairs: readonly IPureKeypair[];
   describeKeyset?: (qualifiedName: string) => Promise<{ keys: readonly string[]; pred: string }>;
 }): React.ReactElement {
@@ -4119,6 +4156,7 @@ function GuardVariantB({
             {activeSub === 0 ? (
               <CustomKeysetEditor
                 allSeeds={allSeeds}
+                nameSeed={nameSeed}
                 pureKeypairs={pureKeypairs}
                 selectedKeys={choice?.kind === "custom" ? choice.keys : []}
                 pred={choice?.kind === "custom" ? choice.pred : "keys-all"}
@@ -4263,6 +4301,7 @@ function GuardSection({
   choice,
   onChoose,
   allSeeds,
+  nameSeed,
   pureKeypairs,
   describeKeyset,
 }: {
@@ -4271,6 +4310,9 @@ function GuardSection({
   choice: LegacyPrimeMigrationGuardChoice | null;
   onChoose: (c: LegacyPrimeMigrationGuardChoice) => void;
   allSeeds: readonly IStoaChainSeed[];
+  /** Threaded on to both variants and to this section's own fallback
+   *  `CustomKeysetEditor` — see {@link ChainwebSeedNamer}. */
+  nameSeed: ChainwebSeedNamer;
   pureKeypairs: readonly IPureKeypair[];
   describeKeyset?: (qualifiedName: string) => Promise<{ keys: readonly string[]; pred: string }>;
 }): React.ReactElement {
@@ -4305,10 +4347,10 @@ function GuardSection({
 
       {isVariantA ? (
         <GuardVariantA preview={preview} choice={choice} onChoose={onChoose} allSeeds={allSeeds}
-                       pureKeypairs={pureKeypairs} />
+                       nameSeed={nameSeed} pureKeypairs={pureKeypairs} />
       ) : isVariantB ? (
         <GuardVariantB preview={preview} choice={choice} onChoose={onChoose} allSeeds={allSeeds}
-                       pureKeypairs={pureKeypairs} describeKeyset={describeKeyset} />
+                       nameSeed={nameSeed} pureKeypairs={pureKeypairs} describeKeyset={describeKeyset} />
       ) : (
         <>
           <div data-testid="legacy-prime-migration-guard-option-recommended"
@@ -4367,6 +4409,7 @@ function GuardSection({
             {isCustom ? (
               <CustomKeysetEditor
                 allSeeds={allSeeds}
+                nameSeed={nameSeed}
                 pureKeypairs={pureKeypairs}
                 selectedKeys={choice.kind === "custom" ? choice.keys : []}
                 pred={choice.kind === "custom" ? choice.pred : "keys-all"}
@@ -4406,6 +4449,7 @@ function PaymentStep({
   currentPrimeAccount,
   allAccounts,
   allSeeds,
+  nameSeed,
   pureKeypairs,
   preview,
   choice,
@@ -4417,6 +4461,9 @@ function PaymentStep({
   currentPrimeAccount: IOuroAccount | null;
   allAccounts: readonly IOuroAccount[];
   allSeeds: readonly IStoaChainSeed[];
+  /** This codex's seed namer, for the ties line below — see
+   *  {@link ChainwebSeedNamer}. */
+  nameSeed: ChainwebSeedNamer;
   pureKeypairs: readonly IPureKeypair[];
   preview: MasterKeyPreview;
   choice: LegacyPrimeMigrationKeysChoice | null;
@@ -4437,7 +4484,7 @@ function PaymentStep({
   // itself, so it now reports the seed that genuinely holds the account's
   // own payment key (the owner's non-prime koala seed) instead of
   // restating position 0 of `seeds[0]`.
-  const paymentTies = currentPaymentKey ? findKeyTies(allSeeds, currentPaymentKey) : null;
+  const paymentTies = currentPaymentKey ? findKeyTies(allSeeds, currentPaymentKey, nameSeed) : null;
   const currentPaymentKeyOrigin = detectPaymentKeyOrigin(currentPaymentKey, allSeeds, pureKeypairs);
   // "Advanced" (native-format) derivation is offered ONLY when the Page-2-
   // chosen account's own words are dictionary-gated ("12-words"/
@@ -4558,6 +4605,7 @@ function PaymentStep({
  */
 function GuardStep({
   allSeeds,
+  nameSeed,
   pureKeypairs,
   preview,
   guardResolution,
@@ -4566,6 +4614,8 @@ function GuardStep({
   describeKeyset,
 }: {
   allSeeds: readonly IStoaChainSeed[];
+  /** Threaded on to `GuardSection` — see {@link ChainwebSeedNamer}. */
+  nameSeed: ChainwebSeedNamer;
   pureKeypairs: readonly IPureKeypair[];
   preview: MasterKeyPreview;
   /** Lifted to the main component (see its own doc comment) — this step no
@@ -4595,6 +4645,7 @@ function GuardStep({
         choice={guardChoice}
         onChoose={onChooseGuard}
         allSeeds={allSeeds}
+        nameSeed={nameSeed}
         pureKeypairs={pureKeypairs}
         describeKeyset={describeKeyset}
       />
@@ -4611,6 +4662,104 @@ function GuardStep({
  * become non-removable is a fact about this codex that the user cannot infer
  * from "keys-all over position 1", and it is the one that is hard to undo.
  */
+/**
+ * WHICH seed this run makes non-removable, named by this codex's own namer —
+ * or `null` when this screen cannot honestly say.
+ *
+ * DERIVED FROM THE CHOSEN ACCOUNT, never from the codex-wide master
+ * resolution. That resolution is what this read used to be, and on an
+ * UNSEALED codex — *every* codex this wizard actually runs on, since the
+ * review step is the screen BEFORE Apply — it falls back to the POSITIONAL
+ * seed (`isPrime`, else position 0). But the seed the run pairs and locks is
+ * the one `ensurePrimeSeedAccountPairingAndPromote` returns for the account
+ * chosen on page 2, which afterwards becomes `codexMasterSeed
+ * .chainwebSeedId`. On the owner's own codex the chosen account's payment key
+ * lives in a NON-prime koala seed, so the two were different rows and the
+ * screen named a seed this run leaves perfectly removable — one press before
+ * the irreversible one.
+ *
+ * `findKeyTies` answers it, reused rather than re-implemented: "which seed
+ * holds this key" is already its question, and it is already what the payment
+ * step's own *"Held in this codex as …"* line is rendered from. One lookup
+ * means those two sentences cannot answer the same question differently —
+ * which they would, silently, if this screen grew a key-ownership lookup of
+ * its own. `nameSeed` still owns the NAME (this changes WHICH seed is named,
+ * not how).
+ *
+ * THE SEALED CASE stays with the settled master, and that is not a
+ * convenience: `sealMigration` writes `appliedAt` only after
+ * `stampPrimeAlignmentAligned()`, and `ensurePrimeSeedAccountPairingAndPromote`
+ * REFUSES once aligned (`state/store.ts`, its step 1). So a sealed codex can
+ * pair nothing further — the seed that is non-removable is the one it already
+ * settled on, whatever the currently chosen account's keys happen to be.
+ * Reading the ties seed there would announce the DISPLACED seed becoming
+ * non-removable, the inverse defect `ui-migration-wizard-settled-master-seed
+ * .test.tsx` exists to prevent.
+ *
+ * WHEN that branch is actually reached is narrower than it looks, and the
+ * measurement is worth recording: REACHING this step completes the selection,
+ * which fires `recordSelectionIfComplete` -> `recordMigrationSelection`, and
+ * that action REBUILDS `migrationProgress` as `{stage: "selection", …}` with
+ * no `appliedAt` (`state/store.ts`). So a codex that was sealed when the
+ * wizard OPENED no longer reads as sealed here — pinned, as a fact rather
+ * than a reading, by `ui-migration-review-nonremovable-seed.test.tsx`. What
+ * remains live is a seal LANDING while the user sits on this screen (these
+ * store reads are subscribed for exactly that), which that file also covers.
+ * Note what the erasure did to the OLD read: with the seal gone, the
+ * codex-wide resolution fell back to the positional seed, so on a settled
+ * codex this line announced the DISPLACED row under the master's own
+ * designation — the "right string, wrong row" trap, re-sprung from behind.
+ *
+ * `null` IS A REAL ANSWER, not a defensive branch: a legacy account can carry
+ * no `stoaChainLedger` at all (the shape `kickstartCodex` persists), and a
+ * registered key can be held by no seed in this codex (the state the payment
+ * step already reports in as many words). Naming a plausible seed in either
+ * case would be a confident lie immediately before an irreversible action —
+ * see {@link REVIEW_UNDETERMINED_SEED_TEXT}.
+ *
+ * The one divergence left: the pairing's own step 3 reuses the account's
+ * `parentSeedId` and CREATES a seed when that names nothing, so an account
+ * whose provenance stamp disagrees with where its key is actually held would
+ * pair the stamped seed. The stamp is deliberately not followed here —
+ * `seedDashboard.ts` documents it misreporting BOTH ways on the owner's real
+ * codex ("never derived from, or verified against, the actual stored
+ * secret"), and this screen must agree with the ties line the user just read.
+ */
+function nonRemovableSeedNameOf(input: {
+  /** `isMigrationSealed(migrationProgress)` — the ONE seal read, threaded in
+   *  from the same memo that builds `nameSeed`. */
+  sealed: boolean;
+  /** `resolveMasterChainwebSeed`'s answer, already resolved to a ROW. */
+  settledMasterSeed: IStoaChainSeed | null;
+  /** The SAME value the review step shows as its payment "FROM" — the chosen
+   *  account's own registered key, via `currentPaymentKeyOf`. */
+  chosenAccountPaymentKey: string | null;
+  allSeeds: readonly IStoaChainSeed[];
+  nameSeed: ChainwebSeedNamer;
+}): string | null {
+  const { sealed, settledMasterSeed, chosenAccountPaymentKey, allSeeds, nameSeed } = input;
+  if (sealed) {
+    return settledMasterSeed
+      ? nameSeed(allSeeds.indexOf(settledMasterSeed), settledMasterSeed)
+      : null;
+  }
+  if (chosenAccountPaymentKey === null) return null;
+  return findKeyTies(allSeeds, chosenAccountPaymentKey, nameSeed)?.seedName ?? null;
+}
+
+/**
+ * The honest state for {@link nonRemovableSeedNameOf} returning `null`. It
+ * still states the consequence — something becomes non-removable — and
+ * refuses to name a row nothing has identified. The standing owner rule this
+ * follows is `docs/work/codex-id-page/design.md`'s *"no fake/dead buttons
+ * without honest state"*: a seed name the screen cannot stand behind is the
+ * same failure as a button that does nothing, and worse here, because the
+ * next press cannot be taken back.
+ */
+const REVIEW_UNDETERMINED_SEED_TEXT =
+  "This codex cannot tell which seed that will be, so none is named here — the seed and "
+  + "key positions your master ends up using become non-removable from this codex.";
+
 function ReviewStep({
   accountLabel,
   currentPaymentKey,
@@ -4678,7 +4827,7 @@ function ReviewStep({
         <p style={stepParagraphStyle}>
           {seedName
             ? `${seedName}, and the key positions your master ends up using, become non-removable from this codex.`
-            : "The seed and key positions your master ends up using become non-removable from this codex."}
+            : REVIEW_UNDETERMINED_SEED_TEXT}
         </p>
         <p style={{ ...stepParagraphStyle, color: "#ceac5f" }}>
           Moving your funds onto the new keys is a separate step after this, and this codex is
@@ -6532,6 +6681,68 @@ export function LegacyPrimeMigrationWizard({
   const recordedRun = codexStore
     ? codexStore((s: CodexStoreState) => s.migrationProgress)
     : undefined;
+  // The codex's SETTLED master-seed row — read for the seed NAMES this wizard
+  // puts on screen (the ties line, the custom keyset picker, the review's
+  // consequences line). Subscribed like every read above, so a finalize
+  // landing while the wizard is open re-names rather than leaving a stale
+  // designation on a page the user is still on.
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const codexMasterSeedRow = codexStore
+    ? codexStore((s: CodexStoreState) => s.codexMasterSeed)
+    : undefined;
+  /**
+   * WHICH seed holds the master role, and HOW any seed is named, for this one
+   * codex — built once here and threaded down as a required prop.
+   *
+   * `masterChainwebSeedName(index, isPrime, name)` — the three-argument call
+   * every seed-naming site in this file used — is purely positional
+   * (`isPrime === true || index === 0`), and `isPrime` is PROVENANCE: a
+   * non-deletion flag stamped on the seed that kickstarted the codex, which
+   * nothing on the Chainweb side ever clears. So on a codex that settled a
+   * DIFFERENT seed, every one of those sites named the DISPLACED seed the
+   * Master Chainweb Seed and the real master by its stored name.
+   *
+   * Three facts a pure per-row helper cannot see are supplied here:
+   *
+   *   * the RESOLVED master id — `resolveMasterChainwebSeed(allSeeds, id)`,
+   *     never the raw `codexMasterSeed.chainwebSeedId`. The resolver owns the
+   *     DANGLING fall-through (a settled id naming a seed no longer in the
+   *     list resolves to the next-best seed), so a half-restored codex still
+   *     has a master seed instead of none;
+   *   * the master ROW, read only for the displacement history behind
+   *     `FORMER_MASTER_CHAINWEB_SEED`;
+   *   * the SEAL, which `isFormerMasterChainwebSeed` requires and fails
+   *     CLOSED without.
+   *
+   * The seal gates the LIVE designation too, exactly as the account face does
+   * (*"the designation follows the SEAL, not the finalize"*): until Apply,
+   * `masterChainwebSeed` is the positional seed and the names are
+   * byte-identical to the pre-options ones — which is what keeps a
+   * never-migrated, and a finalized-but-unapplied, codex reading as it always
+   * has. Note this wizard runs ON such codices most of the time, so that is
+   * the common path, not an edge case.
+   */
+  const { masterChainwebSeed, nameSeed, migrationSealed } = useMemo(() => {
+    const sealed = isMigrationSealed(recordedRun);
+    const master = resolveMasterChainwebSeed(
+      allSeeds,
+      sealed ? codexMasterSeedRow?.chainwebSeedId : undefined,
+    );
+    const settledMasterChainwebSeedId = sealed ? (master?.id ?? null) : null;
+    const name: ChainwebSeedNamer = (index, seed) =>
+      masterChainwebSeedName(index, seed.isPrime, seed.name, {
+        seedId: seed.id,
+        settledMasterChainwebSeedId,
+        masterSeedRow: codexMasterSeedRow ?? null,
+        migrationProgress: recordedRun ?? null,
+      });
+    // `migrationSealed` rides out of this memo rather than being read a
+    // second time at the review step's call site: the seal already decides
+    // every name this memo produces, and {@link nonRemovableSeedNameOf}
+    // needs the SAME answer — two `isMigrationSealed` reads of the same row
+    // is one more than there are facts.
+    return { masterChainwebSeed: master, nameSeed: name, migrationSealed: sealed };
+  }, [allSeeds, codexMasterSeedRow, recordedRun]);
   // owner (live testing, this session): needed to tell a KEPT payment key
   // that's a standalone "PureKey" apart from one genuinely not in this
   // codex at all (`detectPaymentKeyOrigin`'s second lookup pass).
@@ -8669,6 +8880,7 @@ export function LegacyPrimeMigrationWizard({
             currentPrimeAccount={currentPrimeAccount}
             allAccounts={allAccounts}
             allSeeds={allSeeds}
+            nameSeed={nameSeed}
             pureKeypairs={pureKeypairs}
             preview={reviewPreview}
             choice={keysChoice}
@@ -8695,6 +8907,7 @@ export function LegacyPrimeMigrationWizard({
         {step === "guard" ? (
           <GuardStep
             allSeeds={allSeeds}
+            nameSeed={nameSeed}
             pureKeypairs={pureKeypairs}
             preview={reviewPreview}
             guardResolution={guardResolution}
@@ -8724,11 +8937,20 @@ export function LegacyPrimeMigrationWizard({
             paymentChoice={paymentChoice}
             guardChoice={guardChoice}
             preview={reviewPreview}
-            seedName={
-              allSeeds.length > 0
-                ? masterChainwebSeedName(0, allSeeds[0]!.isPrime, allSeeds[0]!.name)
-                : null
-            }
+            // The seed whose positions this run makes non-removable —
+            // resolved from the CHOSEN ACCOUNT, which is what the run itself
+            // pairs. See {@link nonRemovableSeedNameOf} for why this is not
+            // the codex-wide master resolution (which it was, and which on
+            // every unsealed codex — i.e. every codex on this screen — named
+            // the positional seed instead), and for why `null` is a real,
+            // honestly-rendered answer rather than a reason to guess.
+            seedName={nonRemovableSeedNameOf({
+              sealed: migrationSealed,
+              settledMasterSeed: masterChainwebSeed ?? null,
+              chosenAccountPaymentKey: currentPaymentKeyOf(chosenAccountForPreview),
+              allSeeds,
+              nameSeed,
+            })}
           />
         ) : null}
         {step === "arweave" ? (

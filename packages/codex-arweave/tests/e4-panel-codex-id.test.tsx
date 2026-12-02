@@ -506,12 +506,76 @@ describe("ArweavePanel — the 'Codex ID' tab", () => {
     const modal = screen.getByTestId("codex-backup-wizard-modal");
     fireEvent.click(within(modal).getByTestId("codex-backup-start"));
     fireEvent.click(await within(modal).findByTestId("codex-backup-permanence-accept"));
+    fireEvent.click(await within(modal).findByTestId("codex-backup-pin-continue"));
 
-    await waitFor(() => expect(backupCodex).toHaveBeenCalledWith(exportJson));
+    await waitFor(() =>
+      expect(backupCodex).toHaveBeenCalledWith(exportJson, {
+        masterSeedPin: undefined,
+        standardApolloPin: undefined,
+      }),
+    );
     expect(getExportJson).toHaveBeenCalledTimes(1);
 
     const result = await within(modal).findByTestId("codex-backup-result");
     expect(result.textContent).toContain(resultId);
+  });
+
+  it("a PIN typed through the backup wizard's PinKeypad reaches backupCodex with the ACTUAL typed value — proving CodexIdPage's trackedBackupCodex wrapper forwards a real (non-undefined) pins object, not just an empty one (review finding, permaweb-pin-protection)", async () => {
+    const exportJson = '{"labels":["seed-1"],"ciphertext":"opaque-blob"}';
+    const resultId = "aXcDefGhIjKlMnOpQrStUvWxYz0123456789_-ABCDE";
+    const getExportJson = vi.fn(async () => exportJson);
+    const backupCodex = vi.fn(async (_json: string, _pins?: unknown) => ({ id: resultId }));
+    renderPanel({
+      getExportJson,
+      backupCodex,
+      checkArweaveRestoreEligibility: vi.fn(async () => true),
+    });
+    fireEvent.click(screen.getByTestId("arweave-subtab-codex-id"));
+
+    const page = screen.getByTestId("arweave-codex-id-page");
+    await waitFor(() =>
+      expect(within(page).getByTestId("arweave-codex-id-already-eligible")).toBeInTheDocument(),
+    );
+    act(() => {
+      capturedStore!.setState({ Codex_Shape_Version: STRUCTURAL_SHAPE_TARGET_VERSION });
+    });
+    fireEvent.click(within(page).getByTestId("codex-backup-wizard-open"));
+
+    const modal = screen.getByTestId("codex-backup-wizard-modal");
+    fireEvent.click(within(modal).getByTestId("codex-backup-start"));
+    fireEvent.click(await within(modal).findByTestId("codex-backup-permanence-accept"));
+
+    fireEvent.click(await within(modal).findByTestId("codex-backup-pin-toggle-masterseed"));
+    const pin = "135792468";
+    function clickDigit(digit: number): void {
+      const button = within(modal)
+        .getAllByRole("button")
+        .find(
+          (b) =>
+            b.getAttribute("data-testid")?.startsWith("pin-keypad-digit-") &&
+            b.getAttribute("data-digit") === String(digit),
+        );
+      if (!button) throw new Error(`No PinKeypad digit button found for digit ${digit}`);
+      fireEvent.click(button);
+    }
+    function typePin(): void {
+      for (const ch of pin) clickDigit(Number(ch));
+    }
+    typePin();
+    fireEvent.click(within(modal).getByTestId("pin-keypad-submit"));
+    typePin();
+    fireEvent.click(within(modal).getByTestId("pin-keypad-submit"));
+    fireEvent.click(within(modal).getByTestId("pin-keypad-acknowledge"));
+    fireEvent.click(within(modal).getByTestId("pin-keypad-submit"));
+
+    fireEvent.click(await within(modal).findByTestId("codex-backup-pin-continue"));
+
+    await waitFor(() =>
+      expect(backupCodex).toHaveBeenCalledWith(exportJson, {
+        masterSeedPin: pin,
+        standardApolloPin: undefined,
+      }),
+    );
   });
 
   it("closing the backup popup (×) dismisses it without losing the page", async () => {

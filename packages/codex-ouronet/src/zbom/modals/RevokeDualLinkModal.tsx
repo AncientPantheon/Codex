@@ -30,13 +30,17 @@ import { txPending } from "../toast/toastManager.js";
 import { getStoaChainAccountGuard, getIgnisBalance } from "../debouncer/monitoredReads.js";
 import { KADENA_CHAIN_ID as STOACHAIN_CHAIN_ID, KADENA_NETWORK as STOACHAIN_NETWORK } from "@stoachain/stoa-core/constants";
 import { KADENA_NAMESPACE as STOACHAIN_NAMESPACE, STOA_AUTONOMIC_OURONETGASSTATION } from "@ouronet/ouronet-core/constants";
-import { mayComeWithDeimal } from "@stoachain/stoa-core/pact";
 import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
 import type { IKeyset } from "@stoachain/stoa-core/guard";
 import type { IOuroAccount } from "../../types/entities.js";
 import { ZbomLayout } from "../cfm/ZbomLayout.js";
 import { FunctionInfoZone } from "../cfm/FunctionInfoZone.js";
 import { PatronZonePattern2 } from "../cfm/PatronSpend.js";
+import {
+  readIgnisCost,
+  IGNIS_COST_UNREADABLE_BLOCKER,
+  IGNIS_COST_UNREADABLE_SHORT,
+} from "../debouncer/parseIgnisInfo.js";
 import { Zone2Wrapper } from "../cfm/Zone2Wrapper.js";
 import { SigningZone } from "../cfm/SigningZone.js";
 import { StringEntryInput } from "../cfm/inputs.js";
@@ -44,19 +48,19 @@ import { useWallet } from "../cfm/seam.js";
 import { useActiveWallet, useSignTransaction } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
+import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
 import { detectOriginCurve } from "../../ui/internal/originCurve.js";
 import { buildRevokeDualLinkPactCode, getRevokeDualLinkInfoOnly, buildRevokeDualLinkPreview } from "../pythia/dualLinkOps.js";
-import { OURONET_CODEX_MASTER } from "@ancientpantheon/codex-core";
+import { OURONET_CODEX_MASTER, masterOuronetAccountName } from "@ancientpantheon/codex-core";
 
 const MONO = "var(--codex-font-mono, 'JetBrains Mono', ui-monospace, monospace)";
 type Guard = { keys: string[]; pred: string } | null;
 type PatronMode = "prime" | "resident" | "custom";
 
-const toNum = (v: any): number => {
-  if (v == null) return 0;
-  const raw = mayComeWithDeimal(v);
-  return typeof raw === "number" ? raw : parseFloat(String(raw)) || 0;
-};
+// `toNum` used to live here: `toNum(undefined)` is 0, which is exactly how a
+// renamed `ignis-need` became a FREE operation. The IGNIS cost now comes from
+// `readIgnisCost`, whose figures are `null` — never 0 — when it did not read
+// them.
 
 interface Props {
   open: boolean;
@@ -98,7 +102,13 @@ export default function RevokeDualLinkModal({
     () => (activeOuroAccount && detectOriginCurve(activeOuroAccount) !== "apollo" ? activeOuroAccount : null),
     [activeOuroAccount],
   );
-  const primeAccount = accounts[0] ?? null;
+  // The "Prime" patron slot is the codex's Codex Ouronet Master, resolved by
+  // IDENTITY (settled `codexMasterSeed.ouroAccountId` → `isPrime` → position
+  // 0). It was `accounts[0]`, and on a SETTLED codex that is the DISPLACED
+  // LEGACY PRIME — so the wrong account paid the IGNIS and contributed the
+  // signing keys below. See `useMasterPatronAccount` for the full argument.
+  const primeAccount = useMasterPatronAccount(accounts);
+  const settledMasterAccountId = useSettledMasterAccountId();
   const patronAccount = useMemo<IOuroAccount | null>(() => {
     if (patronMode === "prime") return primeAccount;
     if (patronMode === "resident") return residentAccount;
@@ -186,7 +196,15 @@ export default function RevokeDualLinkModal({
     return () => { aborted = true; clearTimeout(t); };
   }, [open, patronAccount?.address, dualLinkKey]);
 
-  const ignisCost = toNum(info?.ignis?.["ignis-need"]);
+  // The IGNIS cost goes through the validating boundary rather than an
+  // optional chain. `toNum(undefined)` is 0, `IgnisCostDisplay`/the patron
+  // zone render 0 as the word "Free", and `(balance ?? 0) >= 0` is true for
+  // ANY balance — so a renamed `ClientIgnisCosts` would both misreport the
+  // cost and leave Execute enabled. Only a `readable` block becomes a figure;
+  // `unreadable` becomes words, and blocks Execute below.
+  const ignisRead = readIgnisCost(info);
+  const ignisUnreadable = ignisRead.status === "unreadable";
+  const ignisCost = ignisRead.need ?? 0;
   const virtualToggleActive = ignisCost > 0;
   const insufficientIgnis = ignisCost > 0 && (patronIgnisBalance ?? 0) < ignisCost;
 
@@ -197,7 +215,12 @@ export default function RevokeDualLinkModal({
   const ownerName = (addr: string) => {
     const a = accounts.find((x) => x.address === addr);
     if (!a) return addr ? addr.slice(0, 16) + "…" : "—";
-    return accounts.indexOf(a) === 0 ? OURONET_CODEX_MASTER : (a.name || addr.slice(0, 16) + "…");
+    // Identity-first master naming — see `masterOuronetAccountName`. Was
+    // `accounts.indexOf(a) === 0`, which crowned the displaced legacy prime.
+    const name = masterOuronetAccountName(accounts.indexOf(a), a.name, undefined, {
+      accountId: a.id, settledMasterAccountId,
+    });
+    return (a.name || name === OURONET_CODEX_MASTER) ? name : addr.slice(0, 16) + "…";
   };
 
   // Guards for the signer: patron + both owners, deduped by keyset identity.
@@ -222,6 +245,9 @@ export default function RevokeDualLinkModal({
     // own comment above) — matches the established sibling gate
     // (RenameDualLaneModal's `loadingInfo || info === null`).
     if (loadingInfo || info === null) return "Loading function info…";
+    // A cost block IS present but unparseable. Refusing to sign beats
+    // signing a transaction whose IGNIS cost we had to guess at.
+    if (ignisUnreadable) return IGNIS_COST_UNREADABLE_BLOCKER;
     if (insufficientIgnis) return "Insufficient IGNIS";
     if (!standardOwner) return "Standard half not in this Codex — both owners must sign";
     if (!sameOwner && !smartOwner) return "Smart half not in this Codex — both owners must sign";
@@ -286,8 +312,12 @@ export default function RevokeDualLinkModal({
         <span className="text-xs" style={{ color: "#888" }}>IGNIS fee</span>
         {/* Live cost preview, RESTORED 2026-09-26 — see the INFO-fetch
             effect's own comment above. */}
-        <span className="text-xs font-bold" style={{ color: insufficientIgnis ? "#c0392b" : "#888" }}>
-          {loadingInfo || info === null ? "…" : `${ignisCost} IGNIS`}
+        <span className="text-xs font-bold" style={{ color: (insufficientIgnis || ignisUnreadable) ? "#c0392b" : "#888" }}>
+          {loadingInfo || info === null
+            ? "…"
+            : ignisUnreadable
+              ? IGNIS_COST_UNREADABLE_SHORT
+              : `${ignisCost} IGNIS`}
         </span>
       </div>
       {guardsLoaded && stdGuard && stdAnalysis.foreignKeys.length > 0 && !stdAnalysis.satisfied && (
@@ -351,6 +381,7 @@ export default function RevokeDualLinkModal({
           selectedCustomAccount={selectedCustomAccount}
           onSelectCustomAccount={setSelectedCustomAccount}
           ignisCost={ignisCost}
+          ignisUnreadable={ignisUnreadable}
           virtualToggleActive={virtualToggleActive}
           patronIgnisBalance={patronIgnisBalance}
           loading={loadingInfo}

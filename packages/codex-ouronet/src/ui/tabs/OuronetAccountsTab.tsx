@@ -56,6 +56,7 @@ import { getApiKeySelectorData, isApiKeyRegistered, isApiKeyLinked, DEPLOY_API_K
 import PreZbomHint from "../../zbom/cfm/PreZbomHint.js";
 import { ouronetAccountFillValues, resolvePatronFillValue } from "../../zbom/cfm/preZbomFillMap.js";
 import { usePatronSelectionDefaults } from "../../zbom/patron/usePatronSelectionDefaults.js";
+import { useMasterPatronAccount } from "../../zbom/patron/useMasterPatronAccount.js";
 import { codexClock } from "../../zbom/debouncer/codexClock.js";
 import { usePureKeypairs } from "../../hooks/index.js";
 import { useCodex } from "../../hooks/index.js";
@@ -701,12 +702,27 @@ function AccountRow({
   // `accountFillValues` covers every confirmed "this account" alias
   // (`executor`/`account`/`owner-account`/`apollo-account`); `patronFillValue`
   // mirrors the SAME resident-vs-prime resolution every ZBOM modal's own
-  // `usePatronSelectionDefaults` + `accounts[0]` seed already uses at mount,
-  // so the hover tooltip shows the SAME patron the modal is about to open
-  // with, not a guess.
+  // `usePatronSelectionDefaults` + `useMasterPatronAccount` seed uses at
+  // mount, so the hover tooltip shows the SAME patron the modal is about to
+  // open with, not a guess.
+  //
+  // The prime half of that pair is the MASTER BY IDENTITY, through the same
+  // hook the nine modals call — it was `accounts[0]`, which on a SETTLED codex
+  // is the DISPLACED LEGACY PRIME, so this preview named an account that would
+  // neither pay the IGNIS nor sign. The promise above ("the SAME patron the
+  // modal is about to open with") is what made that a trust defect rather than
+  // cosmetics: the pre-ZBOM tooltip exists to show the real transaction BEFORE
+  // the press.
+  //
+  // Deliberately NOT seal-gated, unlike `useMasterOuronetIdentity` above
+  // (which gates the golden display NAME on the seal): the patron is money,
+  // `useMasterPatronAccount` is ungated, and this fill must match the modal —
+  // a gate here would re-introduce the disagreement in the window between
+  // finalize and Apply.
   const { initialPatronMode } = usePatronSelectionDefaults();
+  const patronAccount = useMasterPatronAccount(accounts);
   const accountFillValues = ouronetAccountFillValues(account.address);
-  const patronFillValue = resolvePatronFillValue(initialPatronMode, account.address, accounts[0]?.address);
+  const patronFillValue = resolvePatronFillValue(initialPatronMode, account.address, patronAccount?.address);
   const withPatron = patronFillValue ? { ...accountFillValues, patron: patronFillValue } : accountFillValues;
   const [renaming, setRenaming] = useState(false);
   // The draft is seeded from — and committed to — the account's OWN stored

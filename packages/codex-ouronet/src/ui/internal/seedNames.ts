@@ -1,44 +1,30 @@
 /**
- * Seed display-name helpers — ported 1:1 from OuronetUI's
- * `src/lib/seed-utils.ts` so the packaged CodexUI labels seeds identically
- * to the legacy My Codex page.
+ * Seed display-name helpers — RE-EXPORT ONLY.
  *
- * Prime-seed rule: the codex's prime seed always reads MASTER_CHAINWEB_SEED,
- * whether it's flagged via `isPrime`, sits at index 0, or still carries the
- * historical "Initial Seed" name from older codices.
+ * The implementation lives once, in codex-ui's
+ * `src/ui/internal/seedNames.ts`, reached through the
+ * `@ancientpantheon/codex-ui/ui/internal` subpath (a REACT-FREE barrel, so
+ * pure consumers such as `./seedDashboard.ts` do not pull the interface layer
+ * into their import graph).
+ *
+ * This file used to be a verbatim COPY of that module, differing by a doc
+ * comment and an import path. The copies were not merely redundant: the
+ * settled-master naming defect they shared was live in both, and fixing one
+ * would have left it live in half the product. The import path is kept so the
+ * existing call sites (`../../zbom/cfm/AddressBookPicker.tsx`,
+ * `./keySource.ts`) are untouched by the collapse.
+ *
+ * Direction of the dedup: codex-ui owns it because the runtime package edge
+ * already runs codex-ouronet -> codex-ui (`@ancientpantheon/codex-ui` is a
+ * real `dependency` here and is imported at value level from dozens of call
+ * sites), while codex-ouronet is a TYPE-ONLY devDependency of codex-ui — a
+ * value import the other way is forbidden and guarded
+ * (`tests/structural-guards.test.ts`). `tests/seed-names-dedup.test.ts` locks
+ * the collapse by FUNCTION IDENTITY, which a hand-synced re-fork cannot pass.
  */
 
-import type { IStoaChainSeed } from "../../types/entities.js";
-import { MASTER_CHAINWEB_SEED } from "@ancientpantheon/codex-core";
-
-export function getSeedDisplayName(
-  seed: IStoaChainSeed,
-  seedIndexOrSeeds: number | IStoaChainSeed[],
-): string {
-  const idx = Array.isArray(seedIndexOrSeeds)
-    ? seedIndexOrSeeds.indexOf(seed)
-    : seedIndexOrSeeds;
-
-  if (seed.isPrime || idx === 0 || seed.name === "Initial Seed") {
-    return MASTER_CHAINWEB_SEED;
-  }
-
-  return seed.name || (idx >= 0 ? `Seed #${idx + 1}` : seed.id.slice(0, 8));
-}
-
-/**
- * sortSeeds — prime seed first, the rest alphabetically by display name.
- * Returns a new array; does not mutate the input.
- */
-export function sortSeeds(seeds: IStoaChainSeed[]): IStoaChainSeed[] {
-  if (seeds.length <= 1) return seeds;
-  const primeIdx = seeds.findIndex((s, i) => s.isPrime || i === 0 || s.name === "Initial Seed");
-  const prime = seeds[primeIdx >= 0 ? primeIdx : 0];
-  const rest = seeds.filter((s) => s !== prime);
-  const sorted = [...rest].sort((a, b) =>
-    getSeedDisplayName(a, seeds).toLowerCase().localeCompare(
-      getSeedDisplayName(b, seeds).toLowerCase(),
-    ),
-  );
-  return [prime, ...sorted];
-}
+export { getSeedDisplayName, sortSeeds } from "@ancientpantheon/codex-ui/ui/internal";
+export type {
+  MasterChainwebSeedIdentity,
+  SeedNameCandidate,
+} from "@ancientpantheon/codex-ui/ui/internal";

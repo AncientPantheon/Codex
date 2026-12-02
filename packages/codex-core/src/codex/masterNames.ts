@@ -38,6 +38,10 @@
  * created before and after this change read identically.
  */
 
+import { isFormerMasterChainwebSeed } from "./masterSeed.js";
+import type { CodexMasterSeed } from "./masterSeed.js";
+import type { MigrationProgress } from "./migrationProgress.js";
+
 /** The master Ouronet account - one per codex, the account the whole
  *  eligibility flow is about. Formerly displayed as "CodexPrime". */
 export const OURONET_CODEX_MASTER = "Codex Ouronet Master";
@@ -106,6 +110,26 @@ export const FORMER_CODEX_PRIME = "Former Codex Prime";
  * before it can silently re-word this.
  */
 export const FORMER_MASTER_ARWEAVE_SEED = `Former ${MASTER_ARWEAVE_SEED}` as const;
+
+/**
+ * The golden designation of a Chainweb seed that USED to be the master.
+ *
+ * The direct structural analogue of {@link FORMER_MASTER_ARWEAVE_SEED}:
+ * DERIVED from {@link MASTER_CHAINWEB_SEED} so the pair cannot drift in
+ * wording, and pinned by literal in `tests/chainweb-seed-naming.test.ts` so a
+ * rename of the live name has to break a test before it can silently re-word
+ * this one.
+ *
+ * Owner: *"We use Former for displacements, but note displacements can only
+ * happen once, because only once we can apply the pending settings."* Unlike
+ * the Ouronet account — whose one displacement is always kickstart-prime ->
+ * settled master, and so reads the RETIRED title {@link FORMER_CODEX_PRIME}
+ * rather than "Former Codex Ouronet Master" — a Chainweb seed's displacement
+ * is from the live role itself: the seed really was the Master Chainweb Seed
+ * under that exact name, so the derived wording is the honest one here,
+ * exactly as it is for the ArWeave face.
+ */
+export const FORMER_MASTER_CHAINWEB_SEED = `Former ${MASTER_CHAINWEB_SEED}` as const;
 
 /** The codex's StoaChain identity (two Apollo halves). Formerly displayed
  *  as "Codex ID" / "Codex Identity". */
@@ -212,18 +236,93 @@ function resolveOuronetAccountName(
 }
 
 /**
+ * Who the codex settled on as its Master Chainweb Seed, as far as naming is
+ * concerned - the Chainweb-face twin of {@link MasterOuronetAccountOpts},
+ * deliberately the same shape and the same optionality.
+ *
+ * Every field is optional for the same reason: a codex that never ran the
+ * eligibility wizard has settled no master at all, and a call site that
+ * cannot reach the row's own id still deserves today's positional answer
+ * rather than a type error. With NO options at all this helper answers
+ * exactly as it did before they existed - see {@link masterChainwebSeedName}.
+ */
+export interface MasterChainwebSeedOpts {
+  /** `IStoaChainSeed.id` of the seed being named. */
+  readonly seedId?: string;
+  /**
+   * The id of the seed that currently HOLDS the master role, or null/empty on
+   * a codex that has not settled one.
+   *
+   * Pass `resolveMasterChainwebSeed(seeds, codexMasterSeed?.chainwebSeedId)?.id`
+   * rather than the row's raw `chainwebSeedId`. That resolver already owns the
+   * precedence (settled id > `isPrime` > position 0) *and* the DANGLING
+   * fall-through: a row naming a seed that is no longer in the list - deleted
+   * seed, codex restored from an older backup - resolves to the next-best
+   * seed, so the codex is never left with no master seed at all. Handing the
+   * raw id straight through would leave that codex with none, since no row
+   * would match it.
+   */
+  readonly settledMasterChainwebSeedId?: string | null;
+  /** The codex's `codexMasterSeed`, absent on a never-migrated codex. Read
+   *  ONLY for the former-holder history; the master question above is already
+   *  answered by `settledMasterChainwebSeedId`. */
+  readonly masterSeedRow?: CodexMasterSeed | null;
+  /** The codex's `migrationProgress`, i.e. the seal. Required by
+   *  {@link isFormerMasterChainwebSeed}, which fails CLOSED without it. */
+  readonly migrationProgress?: MigrationProgress | null;
+}
+
+/**
  * Display name for a Chainweb seed at list position `index`.
  *
- * Mirrors the rule the seeds UI already used (`seed.isPrime === true ||
- * index === 0`), so a codex whose first seed was never explicitly flagged
- * still shows the master name.
+ * Precedence, highest first - the same three steps as
+ * {@link masterOuronetAccountName}, because the two faces of the one Codex
+ * Master Seed must not be named by two different conventions:
+ *
+ *   1. The SETTLED master, when `opts.settledMasterChainwebSeedId` names one:
+ *      that seed - and only that seed - gets {@link MASTER_CHAINWEB_SEED}.
+ *      Every other seed, *including the one at index 0 and the one still
+ *      carrying `isPrime`*, falls through. Note the `else`: once a master is
+ *      settled the positional/`isPrime` fallback is DISABLED ENTIRELY. That
+ *      is the whole fix - `isPrime` is PROVENANCE (a non-deletion flag
+ *      stamped at kickstart, which nothing on this side ever clears), so
+ *      following it on a settled codex named the DISPLACED seed the master
+ *      while the real one read only its stored name.
+ *   2. The displaced holder reads {@link FORMER_MASTER_CHAINWEB_SEED}, via
+ *      {@link isFormerMasterChainwebSeed} - so the seal gate is applied here
+ *      rather than remembered at each call site, and a finalized-but-unapplied
+ *      codex shows no former designation. Checked AFTER step 1 because the
+ *      live designation outranks a historical one.
+ *   3. `isPrime === true || index === 0` - the rule the seeds UI has always
+ *      used, so a codex whose first seed was never explicitly flagged still
+ *      shows the master name. It applies verbatim whenever no master has been
+ *      settled, which is what keeps a never-migrated codex reading exactly as
+ *      it always has.
+ *
+ * With no `opts` the answer is therefore byte-identical to the pre-options
+ * one, which is what the positional three-argument call sites rely on.
  */
 export function masterChainwebSeedName(
   index: number,
   isPrime: boolean | undefined,
-  storedName?: string
+  storedName?: string,
+  opts?: MasterChainwebSeedOpts
 ): string {
-  if (isPrime === true || index === 0) return MASTER_CHAINWEB_SEED;
+  const settled = opts?.settledMasterChainwebSeedId;
+  if (settled) {
+    if (opts?.seedId === settled) return MASTER_CHAINWEB_SEED;
+  } else if (isPrime === true || index === 0) {
+    return MASTER_CHAINWEB_SEED;
+  }
+  if (
+    isFormerMasterChainwebSeed(
+      opts?.seedId,
+      opts?.masterSeedRow,
+      opts?.migrationProgress
+    )
+  ) {
+    return FORMER_MASTER_CHAINWEB_SEED;
+  }
   return storedName && storedName.length > 0
     ? storedName
     : "Seed #" + String(index + 1);

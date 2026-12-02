@@ -344,7 +344,10 @@ export interface ArweavePanelDeps {
    *  data-item id. The host's own closure is also where the codex's `dirty`
    *  flag gets cleared on success — this module has zero knowledge of that.
    *  Matches `CodexBackupAreaProps.backupCodex` verbatim. */
-  backupCodex: (exportJson: string) => Promise<CodexBackupResult>;
+  backupCodex: (
+    exportJson: string,
+    pins?: { masterSeedPin?: string; standardApolloPin?: string },
+  ) => Promise<CodexBackupResult>;
   /** `codex-seed-restore-activation` T2: resolves whether the codex's Prime
    *  Arweave seed currently shares origin words with Prime Ouronet (`true` ⇒
    *  the NEXT `backupCodex` call will carry a `Codex-Backup-Recovery-Key`

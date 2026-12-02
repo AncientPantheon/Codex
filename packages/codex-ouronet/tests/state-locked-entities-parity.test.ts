@@ -26,14 +26,18 @@
  * ## The two deliberate one-way widenings
  *
  * The predicates are a SUPERSET of the store, never a subset — design.md §B6:
- * *"The medallion may claim protection, never un-protection."* Three locks
- * have no store counterpart and are mapped to `null` in the table below:
- * `settled-master-account`, `codex-id-half` (both UI-level: the store's
- * `deleteOuroAccount` reads only `isPrime` and `hasEncryptedArweaveUpload`)
- * and `prime-chainweb-seed` at key POSITION 0, today's cosmetic seeds-UI rule
+ * *"The medallion may claim protection, never un-protection."* What is left
+ * with no store counterpart, and mapped to `null` in the table below, is
+ * `codex-id-half` (UI-level: the store has no CodexID knowledge) and
+ * `prime-chainweb-seed` at key POSITION 0, today's cosmetic seeds-UI rule
  * that `updateStoaChainSeed` does not enforce. They are asserted here as
  * widenings rather than left untested, so that closing one of them later is a
  * deliberate edit to this table and not a silent surprise.
+ *
+ * `settled-master-account` WAS the third. It is closed: `deleteOuroAccount`
+ * reads the settled `codexMasterSeed.ouroAccountId` now, for the same reason
+ * `deleteStoaChainSeed` reads `chainwebSeedId` — `isPrime` is provenance, and
+ * on an already-aligned codex it never reaches the row the wizard settled.
  */
 
 import { describe, it, expect } from "vitest";
@@ -82,9 +86,21 @@ import type {
 const STORE_ERROR_FOR_REASON = {
   "codex-prime-account": "CodexPrimeProtectedError",
   "arweave-encryption-upload": "CodexArweaveEncryptionProtectedError",
-  "settled-master-account": null,
+  // CLOSED, deliberately — the table's own instruction: *"closing one of
+  // them later is a deliberate edit to this table and not a silent
+  // surprise"*. `deleteOuroAccount` now reads the settled
+  // `codexMasterSeed.ouroAccountId`, because `isPrime` only reaches the
+  // master when the migration's promotion runs — and it refuses to run on
+  // an already-aligned codex, which left the master account deletable on
+  // exactly the codices that ran the wizard late.
+  "settled-master-account": "CodexPrimeProtectedError",
   "codex-id-half": null,
   "prime-chainweb-seed": "CodexPrimeSeedProtectedError",
+  // The DISPLACED kickstart prime. Store-enforced, and it resolves to the
+  // SAME error class as the live master: `deleteStoaChainSeed` has one
+  // identity refusal, and the reason is what distinguishes the two
+  // sentences the owner reads.
+  "former-master-chainweb-seed": "CodexPrimeSeedProtectedError",
   "master-payment-key": "CodexMasterKeyLockedError",
   "master-guard-key": "CodexMasterKeyLockedError",
   "codex-guard-key": "CodexGuardError",
@@ -289,17 +305,22 @@ describe("parity: ouronetAccountLock ⇔ deleteOuroAccount", () => {
     expectParity(lock, verdict);
   });
 
-  // WIDENING (design.md §B6). Recorded, not accidental.
-  it("the settled master with no store-enforced flag: locked for the UI, accepted by the store", async () => {
+  // NO LONGER A WIDENING. This case asserted `survived === false` — the
+  // store deleting the account the codex names as its master — as the
+  // recorded consequence of `deleteOuroAccount` reading only `isPrime`. The
+  // store enforces the settled id now, so the assertion is inverted
+  // deliberately: see `tests/state-delete-settled-master-ouro-account.test.ts`
+  // for why `isPrime` never covered this row.
+  it("the settled master with no other flag: locked, and the store refuses", async () => {
     const { lock, verdict, survived } = await run(
       [ouro("settled-master")],
       "settled-master",
       MASTER_SEED_ROW,
     );
     expect(lock?.reason).toBe("settled-master-account");
-    expect(STORE_ERROR_FOR_REASON["settled-master-account"]).toBeNull();
+    expect(STORE_ERROR_FOR_REASON["settled-master-account"]).toBe("CodexPrimeProtectedError");
     expectParity(lock, verdict);
-    expect(survived).toBe(false);
+    expect(survived).toBe(true);
   });
 
   it("a CodexID half: locked for the UI, accepted by the store", async () => {
@@ -325,10 +346,28 @@ describe("parity: chainwebSeedLock ⇔ deleteStoaChainSeed", () => {
   // becomes the prime and the case stops being about what it says.
   const PRIME_SENTINEL = chainwebSeed("kseed-prime", [0], { isPrime: true });
 
-  async function run(seeds: IStoaChainSeed[], locks: MasterKeyLock[], id: string) {
-    const store = await storeWith({ kadenaSeeds: seeds, masterKeyLocks: locks });
+  async function run(
+    seeds: IStoaChainSeed[],
+    locks: MasterKeyLock[],
+    id: string,
+    masterRow?: CodexSnapshot["codexMasterSeed"],
+  ) {
+    const store = await storeWith({
+      kadenaSeeds: seeds,
+      masterKeyLocks: locks,
+      codexMasterSeed: masterRow,
+    });
     const live = store.getState().kadenaSeeds.find((s) => s.id === id);
-    const lock = chainwebSeedLock(live, store.getState().masterKeyLocks);
+    // The settled id is threaded exactly as the ArWeave `run` below threads
+    // its own, and exactly as `deleteStoaChainSeed` reads it: RAW, never
+    // through `resolveMasterChainwebSeed`, whose positional fall-through a
+    // refusal may not rest on. `undefined` on every un-migrated case, so
+    // those stay the cases they were.
+    const lock = chainwebSeedLock(
+      live,
+      store.getState().masterKeyLocks,
+      store.getState().codexMasterSeed?.chainwebSeedId,
+    );
     const verdict = await verdictOf(() => store.getState().actions.deleteStoaChainSeed(id));
     const survived = store.getState().kadenaSeeds.some((s) => s.id === id);
     return { lock, verdict, survived };
@@ -355,6 +394,47 @@ describe("parity: chainwebSeedLock ⇔ deleteStoaChainSeed", () => {
       "kseed-2",
     );
     expect(lock?.reason).toBe("master-guard-key");
+    expectParity(lock, verdict);
+    expect(survived).toBe(true);
+  });
+
+  // The settled Master Chainweb Seed: neither `isPrime` (that flag stayed
+  // with the displaced legacy seed on an already-aligned codex) nor
+  // registry-held. Before the settled id reached both sides, the predicate
+  // answered `null` and the store DELETED it — cascading its derived
+  // accounts. The twin of the ArWeave case below.
+  it("the SETTLED Master Chainweb Seed: locked, and the store refuses", async () => {
+    const { lock, verdict, survived } = await run(
+      [PRIME_SENTINEL, chainwebSeed("kseed-master", [0, 1])],
+      [],
+      "kseed-master",
+      {
+        ouroAccountId: "ouro-master",
+        chainwebSeedId: "kseed-master",
+        establishedAt: "2026-11-01T09:00:00.000Z",
+      },
+    );
+    expect(lock?.reason).toBe("prime-chainweb-seed");
+    expectParity(lock, verdict);
+    expect(survived).toBe(true);
+  });
+
+  // The DISPLACED holder: still refused (a UNION, never a swap — it holds
+  // every key ever derived from it), but under its own reason, because the
+  // row it renders on is titled FORMER_MASTER_CHAINWEB_SEED.
+  it("the DISPLACED kickstart prime: locked under its own reason, and the store refuses", async () => {
+    const { lock, verdict, survived } = await run(
+      [chainwebSeed("kseed-legacy", [0], { isPrime: true }), chainwebSeed("kseed-master", [0])],
+      [],
+      "kseed-legacy",
+      {
+        ouroAccountId: "ouro-master",
+        chainwebSeedId: "kseed-master",
+        establishedAt: "2026-11-01T09:00:00.000Z",
+        formerChainwebSeedIds: ["kseed-legacy"],
+      },
+    );
+    expect(lock?.reason).toBe("former-master-chainweb-seed");
     expectParity(lock, verdict);
     expect(survived).toBe(true);
   });

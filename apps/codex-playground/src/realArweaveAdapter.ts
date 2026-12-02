@@ -443,6 +443,16 @@ export function createArweaveKeyPersistence({
  * fee-cap input of their own — `UploadParams`/`UploadBundleParams`/
  * `uploadCodexBackup`'s `maxRewardWinston` is REQUIRED, so the real adapter
  * derives it from a live quote rather than leaving upload/backup unusable.
+ *
+ * The 1.2x buffer absorbs a fee MOVE between this quote and the quote
+ * `postArweaveData` reads at post time — it is not, and must not be used as,
+ * slack for a payload whose real size is unknown here. `backupCodex` below
+ * therefore hands this function in as a CALLBACK (`BackupFeeCapQuote`) rather
+ * than calling it eagerly: the posted codex-backup payload is the opaque
+ * envelope blob, which does not exist yet at that point and is substantially
+ * larger than the plaintext export this closure receives. Sizing the cap off
+ * the plaintext (the previous behaviour) put the quote above the cap and made
+ * every real backup refuse with `RewardExceedsCapError`.
  */
 async function bufferedFeeCap(pool: GatewayPool, byteSize: number): Promise<bigint> {
   const quote = await estimateFee(pool, byteSize);
@@ -1237,7 +1247,10 @@ export function buildRealPanelDeps({
     // (`ArweaveRestoreEligibilityStatus` drives this; `codex-arweave`'s UI
     // layer never touches an Ouronet account's bitstring directly).
     checkArweaveRestoreEligibility: resolveRestoreEligibility,
-    backupCodex: async (payload: string) => {
+    backupCodex: async (
+      payload: string,
+      pins?: { masterSeedPin?: string; standardApolloPin?: string },
+    ) => {
       if (getExportJson === undefined) {
         throw new Error(
           "Real codex backup requires the codex's own export payload; wire " +
@@ -1245,10 +1258,14 @@ export function buildRealPanelDeps({
         );
       }
       const jwk = await decryptArweaveKey(findEntryForAddress(foreignKeys, ownerAddress));
-      const maxRewardWinston = await bufferedFeeCap(
-        resolvedPool,
-        new TextEncoder().encode(payload).byteLength,
-      );
+      // DEFERRED fee cap: `backupCodexToLibrary` resolves this against the
+      // byte length of what it ACTUALLY posts (the opaque dual-key envelope
+      // blob), which is bigger than `payload` (the plaintext export) and
+      // cannot be known here — see `bufferedFeeCap`'s own doc comment. Never
+      // `new TextEncoder().encode(payload).byteLength`, the plaintext size
+      // that made the quote exceed the cap on every real backup.
+      const maxRewardWinston = (byteSize: number): Promise<bigint> =>
+        bufferedFeeCap(resolvedPool, byteSize);
 
       // `codex-backup-envelope-encryption` T3 removed `backupCodexToLibrary`'s
       // old degraded/partial mode outright — `BackupCodexToLibraryOptions` now
@@ -1310,6 +1327,16 @@ export function buildRealPanelDeps({
       }
 
       const cryptoSeam: CryptoSeam = { encrypt: encryptStringV2, decrypt: smartDecrypt };
+      // `permaweb-pin-protection` T4: only pass a `pinKeygenWorkerFactory`
+      // when at least one source is actually PIN'd — `backupCodexToLibrary`
+      // (`BackupCodexToLibraryOptions.pinKeygenWorkerFactory`'s own doc
+      // comment) only requires/uses it in that case, and the production
+      // factory is the SAME `createKeygenWorker` the seeded-RSA batch path
+      // in this file already uses.
+      const pinKeygenWorkerFactory =
+        pins?.masterSeedPin !== undefined || pins?.standardApolloPin !== undefined
+          ? createKeygenWorker
+          : undefined;
       const backupOptions: Parameters<typeof backupCodexToLibrary>[1] = {
         store,
         pool: resolvedPool,
@@ -1320,6 +1347,9 @@ export function buildRealPanelDeps({
         primeArweaveSeedBitstring,
         standardApolloBitstring,
         cryptoSeam,
+        masterSeedPin: pins?.masterSeedPin,
+        standardApolloPin: pins?.standardApolloPin,
+        pinKeygenWorkerFactory,
       };
 
       const result = await backupCodexToLibrary(payload, backupOptions);

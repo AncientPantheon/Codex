@@ -1306,7 +1306,21 @@ export function ArweaveSeedsArea({
     () => new Set<string>(),
   );
 
-  const seeds = useMemo<ArweaveSeedRecord[]>(() => {
+  const { seeds, primeSeed } = useMemo<{
+    seeds: ArweaveSeedRecord[];
+    /** The MASTER row — first position, gold treatment. Named `primeSeed` for
+     *  continuity with the rest of this file; it is NOT
+     *  `IArweaveSeed.isPrime` (see {@link resolveMasterArweaveSeed}).
+     *
+     *  Returned FROM this memo, rather than read back off `seeds[0]` the way
+     *  it used to be: the two were equal only by this memo's own ordering
+     *  invariant, so "which row is the master" was being answered by a
+     *  POSITION — the same positional read whose Chainweb-face twin named the
+     *  displaced seed the master on every settled codex. The resolver's answer
+     *  is now the only one, and stays correct if this list is ever ordered by
+     *  anything else. */
+    primeSeed: ArweaveSeedRecord | undefined;
+  }>(() => {
     const byId = new Map<string, ArweaveSeedRecord>();
     for (const seed of seedsProp ?? []) byId.set(seed.id, seed);
     for (const seed of localSeeds) byId.set(seed.id, seed);
@@ -1316,16 +1330,13 @@ export function ArweaveSeedsArea({
     // top, deletions removed), never before: the master the codex names can
     // be a seed that only exists in this session's `localSeeds` yet, and a
     // master that has just been deleted must fall back like any other
-    // dangling id. One resolution, one place — `primeSeed` below is the only
+    // dangling id. One resolution, one place — `primeSeed` is the only
     // notion of "which row is the master" the rows ever read.
     const master = resolveMasterArweaveSeed(all, masterArweaveSeedId);
-    return master === undefined ? [] : [master, ...all.filter((s) => s !== master)];
+    return master === undefined
+      ? { seeds: [], primeSeed: undefined }
+      : { seeds: [master, ...all.filter((s) => s !== master)], primeSeed: master };
   }, [seedsProp, localSeeds, deletedSeedIds, masterArweaveSeedId]);
-
-  /** The MASTER row — first position, gold treatment. Named `primeSeed` for
-   *  continuity with the rest of this file; it is NOT `IArweaveSeed.isPrime`
-   *  (see {@link resolveMasterArweaveSeed}). */
-  const primeSeed = seeds[0];
 
   /** Membership test for the injected former-master ids — see
    *  {@link ArweaveSeedsAreaProps.formerMasterArweaveSeedIds}. A Set so a long

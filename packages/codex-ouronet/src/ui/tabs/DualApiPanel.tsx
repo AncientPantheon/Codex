@@ -43,6 +43,7 @@ import RevokeDualLinkModal from "../../zbom/modals/RevokeDualLinkModal.js";
 import { RENAME_DUAL_LANE_KEY, REVOKE_DUAL_LINK_KEY } from "../../zbom/pythia/dualLinkOps.js";
 import PreZbomHint from "../../zbom/cfm/PreZbomHint.js";
 import { ouronetAccountFillValues } from "../../zbom/cfm/preZbomFillMap.js";
+import { useMasterPatronAccount } from "../../zbom/patron/useMasterPatronAccount.js";
 
 // Fields the panel renders as first-class rows (confirmed live shape). Anything
 // NOT in here is dumped raw, so a future contract change surfaces on sight.
@@ -95,6 +96,14 @@ export function DualApiPanel({ standardApollo, smartApollo, apiKeyMap, accounts 
   // DIFFERENT `halves` — the opened modal's own key, not the row's) never
   // hand-roll two independently-editable copies of the same lookup.
   const standardOwnerOf = (h: { standard: string }): string => apiKeyMap?.get(h.standard)?.["owner-account"] ?? "";
+  // The account the Rename/Revoke modals' "Prime" patron slot will actually
+  // pay and sign with, resolved BY IDENTITY out of this panel's own accounts
+  // list — the same `useMasterPatronAccount` both modals call, so the hover
+  // fill below cannot name a different payer than the modal it opens. At
+  // COMPONENT scope, not inside the per-row `.map` where the fill is built: a
+  // hook in a loop callback would break the rules of hooks, and the master is
+  // a codex-wide fact anyway, identical for every row.
+  const masterPatronAddress = useMasterPatronAccount(accounts)?.address;
   // Names for pretty display (address → codex account name).
   const nameByAddr = useMemo(() => {
     const m = new Map<string, string>();
@@ -209,16 +218,22 @@ export function DualApiPanel({ standardApollo, smartApollo, apiKeyMap, accounts 
             // launcher has no access to (unlike `OuronetAccountsTab.tsx`,
             // where "resident" is simply the row's own account). Rather than
             // guess at an active-account value this file cannot see, the
-            // fill here always uses `accounts[0]` (prime) — the real account
+            // fill here always uses the PRIME slot — the real account
             // `usePatronSelectionDefaults`'s own default ("prime", or
             // "wealthiest" seeded as prime) resolves to in the common case,
             // never a fabricated one, and never `rowOwner` (which is not
             // this modal's own patron concept at all in ANY mode).
+            //
+            // That prime slot is `masterPatronAddress` (component scope,
+            // above) — the master BY IDENTITY, through the very hook both
+            // modals call. It was `accounts[0]`, which on a SETTLED codex is
+            // the DISPLACED LEGACY PRIME: the preview named an account that
+            // would neither pay the IGNIS nor sign, breaking this comment's
+            // own promise of matching `RevokeDualLinkModal`'s resolution.
             const rowOwner = standardOwnerOf(halves);
-            const primeAddress = accounts[0]?.address;
             const dualRowFillValues: Record<string, string> = {
               ...(rowOwner ? ouronetAccountFillValues(rowOwner) : {}),
-              ...(primeAddress ? { patron: primeAddress } : {}),
+              ...(masterPatronAddress ? { patron: masterPatronAddress } : {}),
             };
             return (
               <div key={key} style={{ borderRadius: 12, border: "1px solid #262626", background: "#0d1117", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>

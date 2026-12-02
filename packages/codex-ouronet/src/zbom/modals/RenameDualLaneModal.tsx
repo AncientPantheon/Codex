@@ -49,19 +49,26 @@ import { useWallet } from "../cfm/seam.js";
 import { useGetKeypair, useActiveWallet, useSignTransaction } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
+import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
 import { detectOriginCurve } from "../../ui/internal/originCurve.js";
 import { getRenameDualLaneInfo, getRenameDualLaneInfoOnly, buildRenameDualLanePactCode, buildRenameDualLanePreview } from "../pythia/dualLinkOps.js";
-import { OURONET_CODEX_MASTER } from "@ancientpantheon/codex-core";
+import {
+  readStoaCost,
+  readIgnisCost,
+  STOA_COST_UNREADABLE_SHORT,
+  STOA_COST_UNREADABLE_BLOCKER,
+  IGNIS_COST_UNREADABLE_BLOCKER,
+} from "../debouncer/parseIgnisInfo.js";
+import { OURONET_CODEX_MASTER, masterOuronetAccountName } from "@ancientpantheon/codex-core";
 
 const MONO = "var(--codex-font-mono, 'JetBrains Mono', ui-monospace, monospace)";
 type Guard = { keys: string[]; pred: string } | null;
 type PatronMode = "prime" | "resident" | "custom";
 
-const toNum = (v: any): number => {
-  if (v == null) return 0;
-  const raw = mayComeWithDeimal(v);
-  return typeof raw === "number" ? raw : parseFloat(String(raw)) || 0;
-};
+// `toNum` used to live here: `toNum(undefined)` is 0, which is exactly how a
+// renamed `ignis-need` became a FREE operation. The IGNIS cost now comes from
+// `readIgnisCost`, whose figures are `null` — never 0 — when it did not read
+// them.
 
 interface Props {
   open: boolean;
@@ -110,7 +117,13 @@ export default function RenameDualLaneModal({
     () => (activeOuroAccount && detectOriginCurve(activeOuroAccount) !== "apollo" ? activeOuroAccount : null),
     [activeOuroAccount],
   );
-  const primeAccount = accounts[0] ?? null;
+  // The "Prime" patron slot is the codex's Codex Ouronet Master, resolved by
+  // IDENTITY (settled `codexMasterSeed.ouroAccountId` → `isPrime` → position
+  // 0). It was `accounts[0]`, and on a SETTLED codex that is the DISPLACED
+  // LEGACY PRIME — so the wrong account paid the IGNIS and contributed the
+  // signing keys below. See `useMasterPatronAccount` for the full argument.
+  const primeAccount = useMasterPatronAccount(accounts);
+  const settledMasterAccountId = useSettledMasterAccountId();
   const patronAccount = useMemo<IOuroAccount | null>(() => {
     if (patronMode === "prime") return primeAccount;
     if (patronMode === "resident") return residentAccount;
@@ -212,9 +225,25 @@ export default function RenameDualLaneModal({
   // ── Derived cost / split (ALL from INFO) ──
   const info = fullInfo?.info ?? null;
   const receivers: string[] = fullInfo?.receivers ?? [];
-  const amounts: any[] = info?.kadena?.["kadena-split"] ?? [];
-  const stoaCost = toNum(info?.kadena?.["kadena-full"]);
-  const ignisCost = toNum(info?.ignis?.["ignis-need"]);
+  // The STOA cost + split go through the validating boundary, not an optional
+  // chain. `toNum(undefined)` is 0 and `?? []` is an empty split, so an
+  // upstream field rename used to render this operation as costing 0 STOA —
+  // a figure a user can act on. `readStoaCost` yields a figure ONLY for a
+  // conformant `ClientStoaCosts` block; a present-but-renamed one yields
+  // `unreadable`, which becomes words here and blocks Execute below.
+  const stoaRead = readStoaCost(info);
+  const stoaUnreadable = stoaRead.status === "unreadable";
+  const amounts: any[] = stoaRead.splitRaw;
+  const stoaCost = stoaRead.full ?? 0;
+  // The IGNIS cost goes through the validating boundary rather than an
+  // optional chain. `toNum(undefined)` is 0, `IgnisCostDisplay`/the patron
+  // zone render 0 as the word "Free", and `(balance ?? 0) >= 0` is true for
+  // ANY balance — so a renamed `ClientIgnisCosts` would both misreport the
+  // cost and leave Execute enabled. Only a `readable` block becomes a figure;
+  // `unreadable` becomes words, and blocks Execute below.
+  const ignisRead = readIgnisCost(info);
+  const ignisUnreadable = ignisRead.status === "unreadable";
+  const ignisCost = ignisRead.need ?? 0;
   const virtualToggleActive = ignisCost > 0;
   const insufficientIgnis = ignisCost > 0 && (patronIgnisBalance ?? 0) < ignisCost;
 
@@ -239,7 +268,12 @@ export default function RenameDualLaneModal({
   const ownerName = (addr: string) => {
     const a = accounts.find((x) => x.address === addr);
     if (!a) return addr ? addr.slice(0, 16) + "…" : "—";
-    return accounts.indexOf(a) === 0 ? OURONET_CODEX_MASTER : (a.name || addr.slice(0, 16) + "…");
+    // Identity-first master naming — see `masterOuronetAccountName`. Was
+    // `accounts.indexOf(a) === 0`, which crowned the displaced legacy prime.
+    const name = masterOuronetAccountName(accounts.indexOf(a), a.name, undefined, {
+      accountId: a.id, settledMasterAccountId,
+    });
+    return (a.name || name === OURONET_CODEX_MASTER) ? name : addr.slice(0, 16) + "…";
   };
 
   // Ownership guards for the signer — both half-owners, deduped.
@@ -256,6 +290,10 @@ export default function RenameDualLaneModal({
     if (!newName.trim()) return "Enter a new lane name";
     if (!patronAccount) return "Pick a patron";
     if (loadingInfo || info === null) return "Loading function info…";
+    // A cost block IS present but unparseable. Refusing to sign beats
+    // signing a transfer whose amounts we had to guess at.
+    if (stoaUnreadable) return STOA_COST_UNREADABLE_BLOCKER;
+    if (ignisUnreadable) return IGNIS_COST_UNREADABLE_BLOCKER;
     if (loadingPK) return "Loading payment key…";
     if (!paymentKeyIsK) return "Payment key not a k: account";
     if (!patronGuardLoaded) return "Resolving payment guard…";
@@ -363,7 +401,7 @@ export default function RenameDualLaneModal({
       </div>
       <div className="flex items-center justify-between rounded-lg border p-2.5" style={{ borderColor: "#ceac5f30", backgroundColor: "#0a0a0a" }}>
         <span className="text-xs" style={{ color: "#888" }}>Cost (native STOA, undiscounted, from INFO):</span>
-        <span className="text-sm font-bold font-mono" style={{ color: insufficientStoa ? "#c0392b" : "#ceac5f" }}>{loadingInfo || info === null ? "…" : `${stoaCost} STOA`}</span>
+        <span className="text-sm font-bold font-mono" style={{ color: insufficientStoa ? "#c0392b" : "#ceac5f" }}>{loadingInfo || info === null ? "…" : stoaUnreadable ? STOA_COST_UNREADABLE_SHORT : `${stoaCost} STOA`}</span>
       </div>
       <div className="rounded-lg border p-2.5" style={{ borderColor: "#262626", backgroundColor: "#0a0a0a" }}>
         <div className="flex items-center justify-between mb-1">
@@ -440,6 +478,7 @@ export default function RenameDualLaneModal({
           selectedCustomAccount={selectedCustomAccount}
           onSelectCustomAccount={setSelectedCustomAccount}
           ignisCost={ignisCost}
+          ignisUnreadable={ignisUnreadable}
           virtualToggleActive={virtualToggleActive}
           patronIgnisBalance={patronIgnisBalance}
           loading={loadingInfo}

@@ -8,22 +8,27 @@
 import { useEffect, useState } from "react";
 import { Loader2, CheckCircle2, ChevronDown, ChevronRight } from "lucide-react";
 import { useUiSetting } from "./seam.js";
-import { mayComeWithDeimal } from "@stoachain/stoa-core/pact";
 import { IgnisCostDisplay } from "../ui/IgnisCostDisplay.js";
 import { StoaChainCostDisplay } from "../ui/StoaChainCostDisplay.js";
 import { codexClock } from "../debouncer/codexClock.js";
+import {
+  readStoaCost,
+  readIgnisCost,
+  STOA_COST_UNREADABLE_NOTE,
+  IGNIS_COST_UNREADABLE_NOTE,
+} from "../debouncer/parseIgnisInfo.js";
 
 const GOLD = "#ceac5f";
 const BD   = "#ceac5f40";
 const BG   = "#ceac5f0d";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
-
-function toNum(v: any): number {
-  if (v === null || v === undefined) return 0;
-  const raw = mayComeWithDeimal(v);
-  return typeof raw === "number" ? raw : parseFloat(String(raw)) || 0;
-}
+//
+// The local `toNum` that used to live here is GONE on purpose: both cost
+// blocks are now read through `readIgnisCost`/`readStoaCost`, whose
+// `coercePactDecimal` returns `null` — not 0 — for a value it did not find.
+// A helper that turns `undefined` into a renderable 0 is the defect this
+// screen was fixed for, so it is not left lying around for the next reader.
 
 function toLines(v: string | string[] | undefined): string[] {
   if (!v) return [];
@@ -124,15 +129,31 @@ export function FunctionInfoZone({ label, pactCall, fetcher, readId }: FunctionI
   const preLines  = toLines(data?.["pre-text"]);
   const postLines = toLines(data?.["post-text"]);
 
-  const ignisNeed     = toNum(data?.ignis?.["ignis-need"]);
-  const ignisFull     = toNum(data?.ignis?.["ignis-full"]);
-  const ignisDiscount = toNum(data?.ignis?.["ignis-discount"]);
-  const ignisText     = data?.ignis?.["ignis-text"] as string | undefined;
+  // The IGNIS cost goes through the same validating boundary as the STOA one.
+  // These four reads used to be optional chains through `toNum`, which turns a
+  // renamed field into 0 — and `IgnisCostDisplay` renders 0 as the word
+  // "Free". Only a `readable` block becomes a figure; `unreadable` becomes
+  // words, below.
+  const ignis = readIgnisCost(data);
+  const ignisReadable   = ignis.status === "readable";
+  const ignisUnreadable = ignis.status === "unreadable";
+  const ignisNeed     = ignis.need ?? 0;
+  const ignisFull     = ignis.full ?? undefined;
+  const ignisDiscount = ignis.discount ?? undefined;
+  const ignisText     = ignis.text || undefined;
 
-  const stoaChainNeed     = toNum(data?.kadena?.["kadena-need"]);
-  const stoaChainFull     = toNum(data?.kadena?.["kadena-full"]);
-  const stoaChainDiscount = toNum(data?.kadena?.["kadena-discount"]);
-  const stoaChainText     = data?.kadena?.["kadena-text"] as string | undefined;
+  // The STOA cost goes through the validating boundary rather than an
+  // optional chain. `toNum(undefined)` is 0 and `StoaChainCostDisplay` renders
+  // 0 as the word "Free" — so an upstream field rename used to put "Free" on a
+  // 20-STOA operation, which is the one failure mode a user can act on. Only a
+  // `readable` block becomes a figure here; `unreadable` becomes words.
+  const stoa = readStoaCost(data);
+  const stoaReadable   = stoa.status === "readable";
+  const stoaUnreadable = stoa.status === "unreadable";
+  const stoaChainNeed     = stoa.need ?? 0;
+  const stoaChainFull     = stoa.full ?? undefined;
+  const stoaChainDiscount = stoa.discount ?? undefined;
+  const stoaChainText     = stoa.text || undefined;
 
   return (
     <div style={{ borderRadius: "10px", border: `1px solid ${BD}`, backgroundColor: BG, overflow: "hidden" }}>
@@ -192,7 +213,7 @@ export function FunctionInfoZone({ label, pactCall, fetcher, readId }: FunctionI
               <InfoPreText lines={preLines} />
 
               {/* IGNIS + STOA costs — single line when both present */}
-              {data?.ignis !== undefined && data?.kadena !== undefined ? (
+              {ignisReadable && stoaReadable ? (
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   <IgnisCostDisplay
                     ignisNeed={ignisNeed}
@@ -209,7 +230,7 @@ export function FunctionInfoZone({ label, pactCall, fetcher, readId }: FunctionI
                 </div>
               ) : (
                 <>
-                  {data?.ignis !== undefined && (
+                  {ignisReadable && (
                     <IgnisCostDisplay
                       ignisNeed={ignisNeed}
                       ignisFull={ignisFull}
@@ -217,7 +238,7 @@ export function FunctionInfoZone({ label, pactCall, fetcher, readId }: FunctionI
                       ignisText={ignisText}
                     />
                   )}
-                  {data?.kadena !== undefined && (
+                  {stoaReadable && (
                     <StoaChainCostDisplay
                       stoaChainNeed={stoaChainNeed}
                       stoaChainFull={stoaChainFull}
@@ -226,6 +247,29 @@ export function FunctionInfoZone({ label, pactCall, fetcher, readId }: FunctionI
                     />
                   )}
                 </>
+              )}
+
+              {/* A cost block IS present but under names this build cannot
+                  parse. Say so — never a zero, and never a thrown render.
+                  `title` carries the full diagnostic for inspection. Both
+                  blocks get their own line: one being unreadable says nothing
+                  about the other, and the reader needs to know which. */}
+              {ignisUnreadable && (
+                <span
+                  title={ignis.reason ?? undefined}
+                  style={{ fontSize: "11px", color: "#c0392b", fontStyle: "italic" }}
+                >
+                  {IGNIS_COST_UNREADABLE_NOTE}
+                </span>
+              )}
+
+              {stoaUnreadable && (
+                <span
+                  title={stoa.reason ?? undefined}
+                  style={{ fontSize: "11px", color: "#c0392b", fontStyle: "italic" }}
+                >
+                  {STOA_COST_UNREADABLE_NOTE}
+                </span>
               )}
 
               {/* Post-text */}

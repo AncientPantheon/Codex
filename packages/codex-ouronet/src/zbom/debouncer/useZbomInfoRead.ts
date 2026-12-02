@@ -14,12 +14,16 @@
  *   - a non-null `pactCode` change schedules a debounced read (default 400ms);
  *     the previous result stays visible until the new read settles;
  *   - in-flight/stale results are ignored (request-id guard) on change/unmount;
- *   - cost is read from `infoData.ignis["ignis-need"]` (0 ⇒ free).
+ *   - cost is read from `infoData.ignis["ignis-need"]` (0 ⇒ free) — through
+ *     `parseIgnisInfo`'s validating boundary, so a renamed cost block reports
+ *     `ignisStatus: "unreadable"` with `ignisNeed: null` instead of a 0 that
+ *     would present as free.
  */
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { pactRead } from "@stoachain/stoa-core/reads";
 import { parseIgnisInfo } from "./parseIgnisInfo.js";
+import type { IgnisBlockStatus } from "./parseIgnisInfo.js";
 import { codexClock } from "./codexClock.js";
 
 export type ZbomReadStatus = "idle" | "loading" | "fresh" | "error";
@@ -33,7 +37,15 @@ export interface ZbomInfoRead {
   ignisDiscount: number | null;
   /** Human-readable cost note (`ignis-text`). */
   ignisText: string;
-  /** True only once a read is fresh AND `ignisNeed === 0`. */
+  /** Whether the IGNIS cost block was absent by design, readable, or present
+   *  under field names this build cannot parse. A consumer that renders
+   *  `isFree`/`ignisNeed` without consulting this cannot invent a cost: the
+   *  figures are `null` and `isFree` is false unless the block was READ. */
+  ignisStatus: IgnisBlockStatus;
+  /** Diagnostic when `ignisStatus === "unreadable"`; `null` otherwise. */
+  ignisReason: string | null;
+  /** True only once a read is fresh AND a READABLE block reported
+   *  `ignisNeed === 0`. An unreadable block is not free — it is unknown. */
   isFree: boolean;
   status: ZbomReadStatus;
   error: string | null;
@@ -59,6 +71,8 @@ const IDLE: Omit<ZbomInfoRead, "refresh"> = {
   ignisFull: null,
   ignisDiscount: null,
   ignisText: "",
+  ignisStatus: "absent",
+  ignisReason: null,
   isFree: false,
   status: "idle",
   error: null,
@@ -87,8 +101,16 @@ export function useZbomInfoRead(
           if (myReq !== reqIdRef.current) return; // superseded
           const parsed = parseIgnisInfo(raw);
           setState({
-            ...parsed,
-            isFree: parsed.ignisNeed === 0,
+            ignisNeed: parsed.ignisNeed,
+            ignisFull: parsed.ignisFull,
+            ignisDiscount: parsed.ignisDiscount,
+            ignisText: parsed.ignisText,
+            ignisStatus: parsed.status,
+            ignisReason: parsed.reason,
+            // `parsed.status` is consulted, not just `ignisNeed === 0`: an
+            // unreadable block reports `null`, and a future change that let
+            // it report 0 must not be able to make this say "free".
+            isFree: parsed.status === "readable" && parsed.ignisNeed === 0,
             status: "fresh",
             error: null,
             data: raw,

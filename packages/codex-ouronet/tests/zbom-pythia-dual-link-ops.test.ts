@@ -148,7 +148,7 @@ describe("dualLinkOps.ts — the exec/preview param-name distinction is load-bea
 describe("dualLinkOps.ts — getRenameDualLaneInfo's let*/map composite embeds the registry-rendered preview correctly", () => {
   it("splices buildRenameDualLanePreview's exact output into the let* wrapper, and resolves DALOS.UR_AccountStoa off the registry's own namespace export", async () => {
     const reader = mockReader({
-      result: { status: "success", data: { info: { kadena: { "kadena-targets": ["k:a"] } }, receivers: ["k:a"] } },
+      result: { status: "success", data: { info: { stoa: { "stoa-targets": ["k:a"] } }, receivers: ["k:a"] } },
     });
     const params = { patron: "Ѻ.P", dualLinkKey: "₱.A|Π.B", newName: "Lane" };
     const result = await getRenameDualLaneInfo(params);
@@ -158,8 +158,13 @@ describe("dualLinkOps.ts — getRenameDualLaneInfo's let*/map composite embeds t
     expect(code).toContain(`(let*`);
     expect(code).toContain(`(info ${expectedInfoCall})`);
     expect(code).toContain(`(${namespace}.DALOS.UR_AccountStoa)`);
-    expect(code).toContain(`(at "kadena-targets" (at "kadena" info))`);
-    expect(result).toEqual({ info: { kadena: { "kadena-targets": ["k:a"] } }, receivers: ["k:a"] });
+    // `ClientInfo` has NO `kadena` key (02_IGNIS.pact `OuronetInfoV4`); the
+    // 2026-08-31 KDA→STOA sweep renamed the whole `ClientStoaCosts` set.
+    // `(at "kadena" info)` THROWS on the missing key, which fails the whole
+    // `let*` and blanks the screen — see zbom-stoa-cost-rename.test.ts.
+    expect(code).toContain(`(at "stoa-targets" (at "stoa" info))`);
+    expect(code).not.toContain("kadena");
+    expect(result).toEqual({ info: { stoa: { "stoa-targets": ["k:a"] } }, receivers: ["k:a"] });
   });
 
   it("returns null when required params are missing, without calling the reader", async () => {

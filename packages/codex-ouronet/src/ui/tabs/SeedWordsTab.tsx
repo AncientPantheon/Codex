@@ -40,7 +40,13 @@ import { classifyDecryptFailure } from "../internal/decryptFailure.js";
 import { encryptionLevel } from "../settings/encryptionState.js";
 import { deriveStoaDalosKeypairAtIndex } from "../../wallet/stoaDalosKeygen.js";
 import type { IStoaChainSeed, SeedType, WalletAccount } from "../../types/entities.js";
-import { masterChainwebSeedName, chainwebSeedLock, chainwebKeyPositionLock } from "@ancientpantheon/codex-core";
+import {
+  masterChainwebSeedName,
+  chainwebSeedLock,
+  chainwebKeyPositionLock,
+  resolveMasterChainwebSeed,
+  isMigrationSealed,
+} from "@ancientpantheon/codex-core";
 import type { EntityLock, MasterKeyLock } from "@ancientpantheon/codex-core";
 import { useCodexStoreOptional } from "../../provider/index.js";
 import type { CodexStoreState } from "../../state/store.js";
@@ -63,6 +69,143 @@ function useMasterKeyLocks(): readonly MasterKeyLock[] | undefined {
   const codexStore = useCodexStoreOptional();
   // eslint-disable-next-line react-hooks/rules-of-hooks
   return codexStore ? codexStore((st: CodexStoreState) => st.masterKeyLocks) : undefined;
+}
+
+/** Names ONE Chainweb seed row — see {@link useMasterChainwebSeedIdentity}. */
+type ChainwebSeedNamer = (index: number, seed: IStoaChainSeed) => string;
+
+/**
+ * This codex's Master Chainweb Seed — ONE resolution, read by the seed NAME,
+ * by the gold, by the `🔒 Prime` badge and by the first-position pin alike,
+ * so no two of them can name different rows.
+ *
+ * Deliberately handed down as a single value rather than as a `nameSeed` prop
+ * plus a `isMaster` boolean computed somewhere else: the previous wave moved
+ * the NAME onto the settled master while the gold, the badge and the pin
+ * stayed on `seed.isPrime === true || index === 0`, which is precisely how a
+ * row reading "Former Master Chainweb Seed" ended up pinned first and
+ * gold-bordered next to a grey row reading "Master Chainweb Seed".
+ */
+interface ChainwebMasterIdentity {
+  /** Names ONE row — the codex-core rule, fed this codex's facts. */
+  readonly nameSeed: ChainwebSeedNamer;
+  /**
+   * Is this row the seed that HOLDS the master role? The IDENTITY question,
+   * and only that: the gold, the badge and the pin. Never delete-protection
+   * (which is a UNION covering the displaced holder too) and never the
+   * key-position locks (which carry their own provenance rule).
+   *
+   * Compared by id rather than by object identity so a re-hydrated copy still
+   * matches; a row with no id at all falls back to the positional answer
+   * rather than silently matching another row's empty id — the same guard
+   * `OuronetAccountsTab`'s own `isMaster` draws.
+   */
+  readonly isMasterSeed: (index: number, seed: IStoaChainSeed) => boolean;
+  /** The master ROW itself, for the pin — `undefined` until the seal (and on
+   *  a codex with no seeds at all), which is why the ordering below keeps
+   *  today's positional expression as its fallback. */
+  readonly masterSeed: IStoaChainSeed | undefined;
+  /** Whether Apply has happened. False ⇒ the positional rule, unchanged. */
+  readonly sealed: boolean;
+}
+
+/**
+ * The seeds tab's master identity, carrying this codex's settled master.
+ *
+ * `masterChainwebSeedName(index, isPrime, name)` — the three-argument call
+ * this replaces — is purely positional: `isPrime === true || index === 0`.
+ * But `isPrime` is PROVENANCE, a non-deletion flag stamped on the seed that
+ * kickstarted the codex which nothing on this side ever clears, so once the
+ * eligibility wizard settled a DIFFERENT seed as the Master Chainweb Seed the
+ * displaced seed kept reading as the master while the real one read only its
+ * stored name. Owner-reported, and the inverse of the requirement.
+ *
+ * ## Why it answers `isMasterSeed` too, and not just the name
+ *
+ * Because the first pass at this threaded the NAME alone. The gold border,
+ * the gold name colour, the leading Lock glyph, the `🔒 Prime` pill and the
+ * first-position pin all kept reading that same positional expression, so a
+ * settled codex rendered the row labelled `FORMER_MASTER_CHAINWEB_SEED`
+ * pinned first, gold and badged, directly above a grey unpinned row labelled
+ * `MASTER_CHAINWEB_SEED` — the label and the gold contradicting each other on
+ * one screen. The owner reported exactly that shape for the accounts face
+ * (*"the Ouronet Codex Master had to become prime and yellow instead of
+ * Initial Seed"*), where `useMasterOuronetIdentity` answers the identical
+ * question for the identical reason. One value now feeds all five, so they
+ * cannot drift apart again.
+ *
+ * The RULE stays in codex-core (one source of truth shared with the account
+ * and ArWeave faces); this hook's whole job is to feed it the three facts a
+ * pure per-row helper cannot see:
+ *
+ *   * the RESOLVED master id — `resolveMasterChainwebSeed(seeds, settledId)`,
+ *     never the raw `codexMasterSeed.chainwebSeedId`. The resolver owns the
+ *     DANGLING fall-through (a settled id naming a seed no longer in the list
+ *     resolves to the next-best seed), which a row-at-a-time helper with no
+ *     seed list cannot; feeding the raw id would leave such a codex with no
+ *     master name at all;
+ *   * the master ROW, read only for the displacement history behind
+ *     `FORMER_MASTER_CHAINWEB_SEED`;
+ *   * the SEAL, which `isFormerMasterChainwebSeed` requires and fails CLOSED
+ *     without.
+ *
+ * The seal also gates the live designation, exactly as
+ * `OuronetAccountsTab`'s own `useMasterOuronetIdentity` gates the account
+ * face (*"the designation follows the SEAL, not the finalize"*): until Apply
+ * this passes `null` and the answer is byte-identical to the positional one,
+ * which is what keeps every never-migrated — and every
+ * finalized-but-unapplied — codex reading exactly as it always has.
+ *
+ * Store-read through the NON-throwing `useCodexStoreOptional()`, same shape
+ * and same reason as `useMasterKeyLocks` above: a surface mounted without a
+ * `<CodexProvider>` ancestor must degrade to "nothing known", never throw.
+ * Deliberately file-local, like its Ouronet-face twin — the duplicated part
+ * is three store reads, while the parts that must not be duplicated (the
+ * naming rule, the resolver, the refusal reasons) live in codex-core.
+ */
+function useMasterChainwebSeedIdentity(
+  seeds: readonly IStoaChainSeed[],
+): ChainwebMasterIdentity {
+  const codexStore = useCodexStoreOptional();
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const codexMasterSeed = codexStore
+    ? codexStore((st: CodexStoreState) => st.codexMasterSeed)
+    : undefined;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const migrationProgress = codexStore
+    ? codexStore((st: CodexStoreState) => st.migrationProgress)
+    : undefined;
+  return useMemo(() => {
+    const sealed = isMigrationSealed(migrationProgress);
+    // ONE resolution. The name and the gold both read the line below, so a
+    // dangling settled id cannot hand the NAME to the resolver's fall-through
+    // row while the gold goes somewhere else.
+    const masterSeed = sealed
+      ? resolveMasterChainwebSeed(seeds, codexMasterSeed?.chainwebSeedId)
+      : undefined;
+    const settledMasterChainwebSeedId = masterSeed?.id ?? null;
+    return {
+      sealed,
+      masterSeed,
+      nameSeed: (index, seed) =>
+        masterChainwebSeedName(index, seed.isPrime, seed.name, {
+          seedId: seed.id,
+          settledMasterChainwebSeedId,
+          masterSeedRow: codexMasterSeed ?? null,
+          migrationProgress: migrationProgress ?? null,
+        }),
+      // Until the seal this is `seed.isPrime === true || index === 0` — the
+      // rule this surface has always painted gold, reproduced VERBATIM rather
+      // than approximated, which is what keeps every never-migrated (and
+      // every finalized-but-unapplied) codex looking exactly as it did.
+      isMasterSeed: (index, seed) =>
+        settledMasterChainwebSeedId === null
+          ? seed.isPrime === true || index === 0
+          : seed.id
+            ? seed.id === settledMasterChainwebSeedId
+            : index === 0,
+    };
+  }, [seeds, codexMasterSeed, migrationProgress]);
 }
 
 /** Portals `children` into `target` when supplied (a DOM node spanning the
@@ -478,22 +621,25 @@ function MobileKeyRow({
 
 /* ─── Per-seed actions menu (View / Rename / Delete) ─── */
 function SeedActions({
-  isPrime, deleteLocked, onView, onRename, onDelete,
+  renameLocked, deleteProtected, onView, onRename, onDelete,
 }: {
-  isPrime: boolean;
-  /** `deleteStoaChainSeed` would refuse this seed for a reason OTHER than
-   *  its being the prime one — today, a master-key lock
-   *  (docs/work/locked-entities-and-former-prime/design.md §B2, bug 1).
+  /** This row reads a DERIVED designation rather than its stored name (the
+   *  master, or the displaced holder reading `FORMER_MASTER_CHAINWEB_SEED`),
+   *  so a typed name would land nowhere the row shows — which is why this
+   *  surface has always hidden Rename on the prime seed. */
+  renameLocked: boolean;
+  /** Would this seed's deletion be refused, or withheld? The UNION of every
+   *  reason, decided by the row (see `SeedRow`'s own `deleteProtected`) —
+   *  never re-derived here.
    *
-   *  Deliberately a SECOND gate rather than being folded into `isPrime`:
-   *  the prime seed hides Rename AND Delete together (its displayed name is
-   *  `masterChainwebSeedName`'s, so renaming it means nothing), whereas a
-   *  locked seed loses only Delete — `updateStoaChainSeed` accepts a rename
-   *  of a locked seed (every locked position is kept), so hiding Rename
-   *  would withhold a capability the store actually allows. Same split
-   *  `OuronetAccountsTab` already draws between `renameLocked` and
-   *  `deleteProtected`. */
-  deleteLocked: boolean;
+   *  Deliberately a SEPARATE gate from `renameLocked`, not one flag doing
+   *  both: a seed holding a master-key lock loses only Delete —
+   *  `updateStoaChainSeed` accepts a rename of a locked seed (every locked
+   *  position is kept), so hiding Rename would withhold a capability the
+   *  store actually allows. Same split `OuronetAccountsTab` already draws
+   *  between its own `renameLocked` and `deleteProtected`
+   *  (docs/work/locked-entities-and-former-prime/design.md §B2, bug 1). */
+  deleteProtected: boolean;
   onView: () => void;
   onRename: () => void;
   onDelete: () => void;
@@ -546,7 +692,7 @@ function SeedActions({
             <button type="button" style={{ ...item, color: "#d2d3d4" }} onClick={() => { setOpen(false); onView(); }}>
               <Eye style={{ width: 16, height: 16 }} /> View Seed Words
             </button>
-            {!isPrime && (
+            {!renameLocked && (
               <button type="button" style={{ ...item, color: "#d2d3d4" }} onClick={() => { setOpen(false); onRename(); }}>
                 <Edit2 style={{ width: 16, height: 16 }} /> Rename
               </button>
@@ -554,7 +700,7 @@ function SeedActions({
             {/* Owner: "delete button should not be availabe for them" —
                 REMOVED, never disabled. The divider goes with it, so a
                 locked seed's menu does not end in a dangling rule. */}
-            {!isPrime && !deleteLocked && (
+            {!deleteProtected && (
               <>
                 <div style={{ height: 1, backgroundColor: "#919eab3d", margin: "4px 0" }} />
                 <button type="button" style={{ ...item, color: "#c0392b" }} onClick={() => { setOpen(false); onDelete(); }}>
@@ -583,10 +729,14 @@ function PrimeSeparator({ label }: { label: string }) {
 }
 
 function SeedRow({
-  seed, index, expanded, onToggle, onRename, onDeleteSeed, onAddKey, onDeleteKey, fullScreenPortalTarget,
+  seed, index, master, expanded, onToggle, onRename, onDeleteSeed, onAddKey, onDeleteKey, fullScreenPortalTarget,
 }: {
   seed: IStoaChainSeed;
   index: number;
+  /** This codex's master identity — see {@link useMasterChainwebSeedIdentity}.
+   *  A required prop, not a local recomputation: the row cannot see the seed
+   *  LIST, and it is the list the settled master is resolved against. */
+  master: ChainwebMasterIdentity;
   expanded: boolean;
   onToggle: () => void;
   onRename: (seed: IStoaChainSeed, name: string) => void;
@@ -600,22 +750,92 @@ function SeedRow({
   const { getCurrentPassword } = useCodexAuth();
   const ensureUnlocked = useEnsureCodexUnlocked();
   const isMobile = useIsMobile();
-  const isPrime = seed.isPrime === true || index === 0;
+  /**
+   * ── The THREE answers this row needs, and why they are three ──
+   *
+   * One `isPrime = seed.isPrime === true || index === 0` used to govern all
+   * of them at once. They are not the same question, and conflating them is
+   * what put the gold on the displaced holder:
+   *
+   *  1. `isMaster` — IDENTITY. The gold border, the gold name colour, the
+   *     leading Lock glyph, the `🔒 Prime` pill. Follows the SETTLED master
+   *     (see {@link useMasterChainwebSeedIdentity}), which is also what the
+   *     tab pins first and what `displayName` reads, so the three cannot
+   *     disagree.
+   *  2. `deleteProtected` — a UNION, only ever widened. The displaced legacy
+   *     prime still holds every key derived from it, so losing a designation
+   *     must not make it deletable: that would be a funds-loss regression
+   *     dressed up as a rename.
+   *  3. `isPositionalPrime` — today's positional expression, kept VERBATIM
+   *     and read by the key-position locks alone, whose rule is provenance
+   *     ("position 0 of the prime seed"), not designation.
+   */
+  const isMaster = master.isMasterSeed(index, seed);
+  /** Today's `isPrime === true || index === 0`, unchanged and used for ONE
+   *  thing: `chainwebKeyPositionLock`'s `seedIsPrime`. Its meaning there is
+   *  "position 0 of the prime seed", a provenance rule codex-core owns — so
+   *  it is fed the same expression it has always been fed. Narrowing it to
+   *  `isMaster` would have unlocked Key #0 of the displaced holder, whose
+   *  keys funds still depend on. */
+  const isPositionalPrime = seed.isPrime === true || index === 0;
   // The store's own refusals, read ONCE per row and reused by both JSX
   // trees below (docs/work/locked-entities-and-former-prime/design.md §B4).
-  // `seedLock` is deliberately given the SEED's own `isPrime`, not the row's
-  // `isPrime` above: the row widens it with an `index === 0` fallback for
-  // DISPLAY, while `deleteStoaChainSeed` refuses on `target?.isPrime` alone
-  // — and a medallion that claimed a refusal the store would not make is
-  // the same lie, pointed the other way.
+  // `chainwebSeedLock` is deliberately given the SEED's own `isPrime`, not
+  // `isPositionalPrime`: the row widens that with an `index === 0` fallback
+  // for DISPLAY, while `deleteStoaChainSeed` refuses on `target?.isPrime`
+  // alone — and a medallion that claimed a refusal the store would not make
+  // is the same lie, pointed the other way.
   const masterKeyLocks = useMasterKeyLocks();
-  const seedLock = chainwebSeedLock(seed, masterKeyLocks);
-  /** Why position `i` of this seed cannot be removed, or `null`. The row's
-   *  (widened) `isPrime` IS the right input here: `seedIsPrime` reproduces
-   *  today's first-key rule, which has always been the displayed one. */
+  const storeSeedLock = chainwebSeedLock(seed, masterKeyLocks);
+  /**
+   * The medallion's reason: the store's own refusal when there is one, else —
+   * on a SEALED codex only — the settled master's.
+   *
+   * codex-core's Chainweb seed rule predates settled identities: it refuses
+   * on `isPrime` and takes no master id (unlike `arweaveSeedLock`, which
+   * takes `settledArweaveSeedId`, and `ouronetAccountLock`, which takes
+   * `masterAccountId`). So the settled master is a UI-level widening here,
+   * exactly as `"settled-master-account"` already is on the account face
+   * (lockedEntities.ts: *"`settled-master-account` and `codex-id-half` are
+   * UI-level widenings — the store refuses on neither"*).
+   *
+   * Routed through `chainwebSeedLock` with the structural candidate that
+   * states the claim — *this row IS the Master Chainweb Seed* — rather than
+   * re-spelling its sentence here: the words then stay in codex-core's single
+   * copy and the medallion cannot drift from the prime seed's wording.
+   *
+   * Seal-gated like its Ouronet twin (`masterAccountId: sealed ? ... :
+   * undefined`): before the seal the identity is positional, `deleteProtected`
+   * already covers it, and claiming a lock on an unapplied finalize would
+   * withdraw a capability for a settlement that never landed.
+   */
+  const seedLock =
+    storeSeedLock ??
+    (master.sealed && isMaster
+      ? chainwebSeedLock({ id: seed.id, isPrime: true }, masterKeyLocks)
+      : null);
+  /** Why position `i` of this seed cannot be removed, or `null`. See
+   *  `isPositionalPrime` — this input is unchanged, deliberately. */
   const keyLockAt = (i: number) =>
-    chainwebKeyPositionLock(seed.id, i, masterKeyLocks, { seedIsPrime: isPrime });
-  const displayName = masterChainwebSeedName(index, isPrime, seed.name);
+    chainwebKeyPositionLock(seed.id, i, masterKeyLocks, { seedIsPrime: isPositionalPrime });
+  /** Hidden where the row's title is DERIVED (the master's designation, or
+   *  the displaced holder's "Former" one): a typed name lands on the stored
+   *  `name`, which such a row does not display, so offering Rename there
+   *  would promise an edit with no visible effect. A UNION of today's set and
+   *  the settled master — never a swap, so no row that could be renamed
+   *  yesterday loses the control. */
+  const renameLocked = isPositionalPrime || isMaster;
+  /** Owner: *"Such Protected Seeds or account should have a lock medalion
+   *  ..., and delete button should not be available for them."* The UNION:
+   *  today's positional set (which carries the displaced legacy prime, since
+   *  `isPrime` never moves), the settled master, and every reason the store
+   *  itself would throw. Only ever widened. */
+  const deleteProtected = isPositionalPrime || isMaster || seedLock !== null;
+  // NOT `masterChainwebSeedName(index, isPrime, seed.name)`: that positional
+  // call named the DISPLACED seed on every settled codex (see
+  // `useMasterChainwebSeedIdentity`), and it is the SAME resolution `isMaster`
+  // above reads — so the name and the gold are one answer, not two.
+  const displayName = master.nameSeed(index, seed);
   const cfg = SEED_COLORS[normalizeSeedType(seed.seedType)];
 
   /**
@@ -855,7 +1075,7 @@ function SeedRow({
   };
 
   return (
-    <div data-seed-id={seed.id} style={{ border: `1px solid ${isPrime ? "#ceac5f40" : "#262626"}`, borderRadius: 12, overflow: "hidden", backgroundColor: "#18181B", scrollSnapAlign: "start" }}>
+    <div data-seed-id={seed.id} style={{ border: `1px solid ${isMaster ? "#ceac5f40" : "#262626"}`, borderRadius: 12, overflow: "hidden", backgroundColor: "#18181B", scrollSnapAlign: "start" }}>
       {/* Header (a plain clickable div, NOT role=button — it hosts the rename
           inputs + the actions menu, which are real buttons; a role=button here
           would (a) invalidly nest buttons and (b) aggregate the open menu's text
@@ -887,7 +1107,7 @@ function SeedRow({
           // horizontal untouched.
           style={{ width: "100%", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 10, padding: "6px 16px", textAlign: "left", cursor: "pointer" }}
         >
-          {isPrime
+          {isMaster
             ? <Lock style={{ width: 16, height: 16, flexShrink: 0, color: "#ceac5f" }} />
             : expanded
               ? <ChevronUp style={{ width: 16, height: 16, flexShrink: 0, color: "#ceac5f" }} />
@@ -920,7 +1140,7 @@ function SeedRow({
             // dropping the text a few px below the icons beside it. An
             // explicit `lineHeight` matching the row's own icon size (16px)
             // collapses that extra leading so the text centers identically.
-            <span style={{ flex: 1, minWidth: 0, lineHeight: "16px", fontWeight: 600, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: isPrime ? "#ceac5f" : "#d2d3d4" }}>
+            <span style={{ flex: 1, minWidth: 0, lineHeight: "16px", fontWeight: 600, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: isMaster ? "#ceac5f" : "#d2d3d4" }}>
               {displayName}
             </span>
           )}
@@ -933,10 +1153,10 @@ function SeedRow({
             {seed.accounts.length} <Key style={{ width: 11, height: 11 }} />
           </span>
           <SeedActions
-            isPrime={isPrime}
-            deleteLocked={seedLock !== null}
+            renameLocked={renameLocked}
+            deleteProtected={deleteProtected}
             onView={() => void handleView()}
-            onRename={() => { setDraftName(isPrime ? "" : seed.name || ""); setRenaming(true); }}
+            onRename={() => { setDraftName(renameLocked ? "" : seed.name || ""); setRenaming(true); }}
             onDelete={() => onDeleteSeed(seed.id)}
           />
         </div>
@@ -945,7 +1165,7 @@ function SeedRow({
         onClick={onToggle}
         style={{ width: "100%", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", textAlign: "left", cursor: "pointer" }}
       >
-        {isPrime
+        {isMaster
           ? <Lock style={{ width: 16, height: 16, flexShrink: 0, color: "#ceac5f" }} />
           : expanded
             ? <ChevronUp style={{ width: 16, height: 16, flexShrink: 0, color: "#ceac5f" }} />
@@ -964,12 +1184,12 @@ function SeedRow({
             <button type="button" title="Cancel" onClick={() => setRenaming(false)} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 28, height: 28, borderRadius: 6, backgroundColor: "#141414", color: "#777", border: "2px solid #252525", cursor: "pointer" }}><X size={13} /></button>
           </span>
         ) : (
-          <span style={{ fontWeight: 600, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: isPrime ? "#ceac5f" : "#d2d3d4" }}>
+          <span style={{ fontWeight: 600, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: isMaster ? "#ceac5f" : "#d2d3d4" }}>
             {displayName}
           </span>
         )}
 
-        {isPrime && (
+        {isMaster && (
           <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 9999, fontSize: 10, fontWeight: 600, color: "#ceac5f", backgroundColor: "#ceac5f20" }}>🔒 Prime</span>
         )}
         {/* The Locked medallion sits beside — never instead of — the
@@ -980,10 +1200,10 @@ function SeedRow({
         <span style={{ fontSize: 12, flexShrink: 0, color: "#888" }}>{seed.accounts.length} key{seed.accounts.length !== 1 ? "s" : ""}</span>
         <div style={{ flex: 1 }} />
         <SeedActions
-          isPrime={isPrime}
-          deleteLocked={seedLock !== null}
+          renameLocked={renameLocked}
+          deleteProtected={deleteProtected}
           onView={() => void handleView()}
-          onRename={() => { setDraftName(isPrime ? "" : seed.name || ""); setRenaming(true); }}
+          onRename={() => { setDraftName(renameLocked ? "" : seed.name || ""); setRenaming(true); }}
           onDelete={() => onDeleteSeed(seed.id)}
         />
       </div>
@@ -1342,20 +1562,35 @@ export function SeedWordsTab({ className, createOpen: createOpenProp, onCreateOp
   const { containerRef: seedsPageContainerRef, rowRef: seedsPageRowRef, pageSize: mobileSeedPageSize } = useMobileSeedPageSize();
   const [topError, setTopError] = useState<string | null>(null);
 
-  // Display order: the Prime seed is pinned first (it's the non-deletable prime
-  // entity); every other seed is listed alphabetically by name (case-insensitive,
-  // locale-aware, numeric-aware so "Seed 2" precedes "Seed 10"). The store's raw
-  // insertion order is otherwise arbitrary, which is the bug this corrects.
+  /** This codex's master identity, resolved ONCE against the whole seed list
+   *  and handed to every row — so no two rows can answer "am I the master?"
+   *  differently, and so the pin below cannot answer it differently from the
+   *  gold and the name inside the rows. */
+  const master = useMasterChainwebSeedIdentity(seeds);
+
+  // Display order: the codex's MASTER seed is pinned first; every other seed
+  // is listed alphabetically by name (case-insensitive, locale-aware,
+  // numeric-aware so "Seed 2" precedes "Seed 10"). The store's raw insertion
+  // order is otherwise arbitrary, which is the bug this corrects.
+  //
+  // `master.masterSeed` is the ELEMENT (`resolveMasterChainwebSeed` returns
+  // the row itself, never a copy), so the `!==` filter below still works by
+  // identity. It is `undefined` until the SEAL, where the fallback is today's
+  // expression verbatim — the `isPrime` row, else the first — which is what
+  // keeps every never-migrated and every finalized-but-unapplied codex in the
+  // order it has always had. Pinning the `isPrime` row on a SETTLED codex is
+  // what put the row reading "Former Master Chainweb Seed" above the one
+  // reading "Master Chainweb Seed".
   const orderedSeeds = useMemo(() => {
     if (seeds.length < 2) return seeds;
-    const prime = seeds.find((s) => s.isPrime === true) ?? seeds[0];
+    const first = master.masterSeed ?? seeds.find((s) => s.isPrime === true) ?? seeds[0];
     const rest = seeds
-      .filter((s) => s !== prime)
+      .filter((s) => s !== first)
       .sort((a, b) =>
         (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base", numeric: true }),
       );
-    return [prime, ...rest];
-  }, [seeds]);
+    return [first, ...rest];
+  }, [seeds, master]);
 
   const toggle = (id: string) => setExpandedIds((p) => ({ ...p, [id]: !p[id] }));
   // Mobile: opening a DIFFERENT seed replaces whichever one was open — never
@@ -1544,7 +1779,6 @@ export function SeedWordsTab({ className, createOpen: createOpenProp, onCreateOp
     let measured = false;
     return list.map((seed) => {
       const idx = orderedSeeds.indexOf(seed);
-      const isPrime = seed.isPrime === true || idx === 0;
       const shouldMeasure = measureFirstRow && isMobile && !measured;
       if (shouldMeasure) measured = true;
       return (
@@ -1553,6 +1787,7 @@ export function SeedWordsTab({ className, createOpen: createOpenProp, onCreateOp
             <SeedRow
               seed={seed}
               index={idx}
+              master={master}
               expanded={isMobile ? mobileOpenSeedId === seed.id : !!expandedIds[seed.id]}
               onToggle={() => (isMobile ? toggleMobile(seed.id) : toggle(seed.id))}
               onRename={handleRename}
@@ -1562,7 +1797,7 @@ export function SeedWordsTab({ className, createOpen: createOpenProp, onCreateOp
               fullScreenPortalTarget={fullScreenPortalTarget}
             />
           </div>
-          {!isMobile && isPrime && idx === 0 && list.length > 1 && <PrimeSeparator label="Other Seeds" />}
+          {!isMobile && idx === 0 && master.isMasterSeed(idx, seed) && list.length > 1 && <PrimeSeparator label="Other Seeds" />}
         </Fragment>
       );
     });

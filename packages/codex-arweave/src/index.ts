@@ -93,6 +93,7 @@ export {
   determineBackupSourceRouting,
   BackupPinRequiredError,
   BackupSourceNotUsedError,
+  BackupEnvelopeSelfCheckError,
   pollStatus,
   openUrl,
   rebuildLibrary,
@@ -101,6 +102,7 @@ export {
 } from "./library/index.js";
 export type {
   RestoreCodexFromBackupEnvelopeOptions,
+  BackupFeeCapQuote,
   BackupUnlockSource,
   BackupSourceRouting,
   LibraryStore,

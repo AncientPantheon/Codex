@@ -100,6 +100,16 @@ export interface UploadParams {
    *  otherwise). Callers always pass the pinned
    *  `CODEX_ENCRYPTION_VERSION_CURRENT` (`tags.ts`), never a free-form value. */
   encryptionVersion?: string;
+  /** Optional Codex-Backup-Encryption-Version — the codex-backup dual-key
+   *  ENVELOPE procedure's version (`ARWEAVE_TAG_SCHEMA.md` §4): the second,
+   *  MUTUALLY EXCLUSIVE alternative to the `encryptorAddress` +
+   *  `encryptionVersion` pair for satisfying `encrypted === true`, for an
+   *  upload whose ciphertext was produced by a procedure that has no
+   *  encrypting ACCOUNT to name. `buildUploadTags` enforces both implications
+   *  (requires `encrypted === true`; refused alongside either half of the §3
+   *  pair). Supplied by `uploadCodexBackup` only, hardcoded — see that
+   *  function. */
+  backupEncryptionVersion?: string;
 }
 
 /**

@@ -27,6 +27,7 @@ import { InfoTooltip } from "../ui/InfoTooltip.js";
 import { useGetKeypair } from "../../hooks/index.js";
 import { useActiveWallet } from "../../hooks/index.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
+import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
 import { txPending } from "../toast/toastManager.js";
 import { KeyRound, Loader2, AlertTriangle } from "lucide-react";
 import { getIgnisBalance, getStoaChainAccountGuard } from "../debouncer/monitoredReads.js";
@@ -54,20 +55,26 @@ import { detectOriginCurve } from "../../ui/internal/originCurve.js";
 import { useSignTransaction } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
 import {
+  readStoaCost,
+  readIgnisCost,
+  STOA_COST_UNREADABLE_SHORT,
+  STOA_COST_UNREADABLE_BLOCKER,
+  IGNIS_COST_UNREADABLE_BLOCKER,
+} from "../debouncer/parseIgnisInfo.js";
+import {
   getDeployApiKeyInfo,
   getDeployApiKeyInfoOnly,
   buildDeployApiKeyPactCode,
   buildDeployApiKeyPreview,
 } from "../pythia/deployApiKey.js";
-import { OURONET_CODEX_MASTER } from "@ancientpantheon/codex-core";
+import { OURONET_CODEX_MASTER, masterOuronetAccountName } from "@ancientpantheon/codex-core";
 
 const MONO = "var(--codex-font-mono, 'JetBrains Mono', ui-monospace, monospace)";
 
-function toNum(v: any): number {
-  if (v === null || v === undefined) return 0;
-  const raw = mayComeWithDeimal(v);
-  return typeof raw === "number" ? raw : parseFloat(String(raw)) || 0;
-}
+// `toNum` used to live here: `toNum(undefined)` is 0, which is exactly how a
+// renamed `ignis-need` became a FREE operation. The IGNIS cost now comes from
+// `readIgnisCost`, whose figures are `null` — never 0 — when it did not read
+// them.
 
 type PatronMode = "prime" | "resident" | "custom";
 
@@ -139,7 +146,39 @@ export default function ActivateApolloPythiaKeyModal({
   const [patronPaymentGuard, setPatronPaymentGuard] = useState<{ keys: string[]; pred: string } | null>(null);
   const [patronPaymentGuardLoaded, setPatronPaymentGuardLoaded] = useState(false);
 
-  const primeAccount = accounts[0] ?? null;
+  // The "Prime" patron slot is the codex's Codex Ouronet Master, resolved by
+  // IDENTITY (settled `codexMasterSeed.ouroAccountId` → `isPrime` → position
+  // 0). It was `accounts[0]`, and on a SETTLED codex that is the DISPLACED
+  // LEGACY PRIME — so the wrong account paid the IGNIS and contributed the
+  // signing keys below. See `useMasterPatronAccount` for the full argument.
+  const primeAccount = useMasterPatronAccount(accounts);
+  const settledMasterAccountId = useSettledMasterAccountId();
+
+  /**
+   * The owner account's display name, identity-first — `masterOuronetAccountName`
+   * lets the SETTLED `codexMasterSeed.ouroAccountId` outrank the positional
+   * rule, the same helper the account rows and the ZBOM pickers already use.
+   * Was `accounts.indexOf(ownerAccount) === 0`, inline and twice over: the
+   * owner is the ACTIVE account, which store init already picks by identity,
+   * so on a settled codex the master owner read under its FORMER name here
+   * while the displaced index-0 prime would have read as master.
+   *
+   * `addrChars` is how many characters of the address the caller has room for
+   * when the account has no stored name of its own — the one thing that
+   * differed between the two call sites (the owner card shows 28, the Zone 3
+   * signing label 14), and the reason the helper's own "Account #N" fallback
+   * is not used.
+   */
+  const ownerDisplayName = (addrChars: number): string => {
+    if (!ownerAccount) return "";
+    const name = masterOuronetAccountName(accounts.indexOf(ownerAccount), ownerAccount.name, undefined, {
+      accountId: ownerAccount.id, settledMasterAccountId,
+    });
+    return (ownerAccount.name || name === OURONET_CODEX_MASTER)
+      ? name
+      : ownerAccount.address?.slice(0, addrChars) + "…";
+  };
+
   const patronAccount = useMemo<IOuroAccount | null>(() => {
     if (patronMode === "prime")    return primeAccount;
     if (patronMode === "resident") return ownerAccount;
@@ -249,9 +288,25 @@ export default function ActivateApolloPythiaKeyModal({
   // ── Derived cost / split (ALL from INFO — discount applied on chain) ──
   const info = fullInfo?.info ?? null;
   const receivers: string[] = fullInfo?.receivers ?? [];
-  const amounts: any[] = info?.kadena?.["kadena-split"] ?? [];
-  const stoaCost = toNum(info?.kadena?.["kadena-full"]);
-  const ignisCost = toNum(info?.ignis?.["ignis-need"]);
+  // The STOA cost + split go through the validating boundary, not an optional
+  // chain. `toNum(undefined)` is 0 and `?? []` is an empty split, so an
+  // upstream field rename used to render this operation as costing 0 STOA —
+  // a figure a user can act on. `readStoaCost` yields a figure ONLY for a
+  // conformant `ClientStoaCosts` block; a present-but-renamed one yields
+  // `unreadable`, which becomes words here and blocks Execute below.
+  const stoaRead = readStoaCost(info);
+  const stoaUnreadable = stoaRead.status === "unreadable";
+  const amounts: any[] = stoaRead.splitRaw;
+  const stoaCost = stoaRead.full ?? 0;
+  // The IGNIS cost goes through the validating boundary rather than an
+  // optional chain. `toNum(undefined)` is 0, `IgnisCostDisplay`/the patron
+  // zone render 0 as the word "Free", and `(balance ?? 0) >= 0` is true for
+  // ANY balance — so a renamed `ClientIgnisCosts` would both misreport the
+  // cost and leave Execute enabled. Only a `readable` block becomes a figure;
+  // `unreadable` becomes words, and blocks Execute below.
+  const ignisRead = readIgnisCost(info);
+  const ignisUnreadable = ignisRead.status === "unreadable";
+  const ignisCost = ignisRead.need ?? 0;
   const virtualToggleActive = ignisCost > 0;
   const insufficientIgnis = ignisCost > 0 && (patronIgnisBalance ?? 0) < ignisCost;
 
@@ -290,6 +345,10 @@ export default function ActivateApolloPythiaKeyModal({
     if (isProcessing)                                   return null;
     if (!ownerAccount)                                  return "Select an Ouronet account in the list first";
     if (loadingInfo || info === null)                   return "Loading function info…";
+    // A cost block IS present but unparseable. Refusing to sign beats
+    // signing a transfer whose amounts we had to guess at.
+    if (stoaUnreadable)                                 return STOA_COST_UNREADABLE_BLOCKER;
+    if (ignisUnreadable)                                return IGNIS_COST_UNREADABLE_BLOCKER;
     if (!patronAccount)                                 return "Pick a patron";
     if (loadingPK)                                      return "Loading payment key…";
     if (!paymentKeyIsK)                                 return "Payment key not a k: account";
@@ -448,7 +507,7 @@ export default function ActivateApolloPythiaKeyModal({
         </div>
         {ownerAccount ? (
           <span className="text-xs font-mono font-bold" style={{ color: "#ceac5f" }}>
-            {accounts.indexOf(ownerAccount) === 0 ? OURONET_CODEX_MASTER : ownerAccount.name || (ownerAccount.address?.slice(0, 28) + "…")}
+            {ownerDisplayName(28)}
           </span>
         ) : (
           <p className="text-[11px]" style={{ margin: 0, color: "#f0a978" }}>
@@ -461,7 +520,11 @@ export default function ActivateApolloPythiaKeyModal({
       <div className="flex items-center justify-between rounded-lg border p-2.5" style={{ borderColor: `${accent}30`, backgroundColor: "#0a0a0a" }}>
         <span className="text-xs" style={{ color: "#888" }}>Cost (native STOA, from INFO):</span>
         <span className="text-sm font-bold font-mono" style={{ color: insufficientStoa ? "#c0392b" : accent }}>
-          {loadingInfo || info === null ? "…" : `${stoaCost} STOA`}
+          {loadingInfo || info === null
+            ? "…"
+            : stoaUnreadable
+              ? STOA_COST_UNREADABLE_SHORT
+              : `${stoaCost} STOA`}
         </span>
       </div>
 
@@ -543,6 +606,7 @@ export default function ActivateApolloPythiaKeyModal({
           selectedCustomAccount={selectedCustomAccount}
           onSelectCustomAccount={setSelectedCustomAccount}
           ignisCost={ignisCost}
+          ignisUnreadable={ignisUnreadable}
           virtualToggleActive={virtualToggleActive}
           patronIgnisBalance={patronIgnisBalance}
           loading={loadingInfo}
@@ -585,7 +649,7 @@ export default function ActivateApolloPythiaKeyModal({
           additionalGuards={
             ownershipGuard
               ? [{
-                  label: `Owner ownership — ${ownerAccount ? (accounts.indexOf(ownerAccount) === 0 ? OURONET_CODEX_MASTER : ownerAccount.name || ownerAccount.address?.slice(0, 14) + "…") : ""}`,
+                  label: `Owner ownership — ${ownerDisplayName(14)}`,
                   guard: ownershipGuard as any,
                 }]
               : []

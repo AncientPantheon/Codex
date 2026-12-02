@@ -81,7 +81,7 @@ describe("deployApiKey — registry-backed builders", () => {
 
   it("getDeployApiKeyInfo's let*/map composite embeds the registry-rendered preview correctly, resolving DALOS.UR_AccountStoa off the registry's own namespace export", async () => {
     const reader = mockReader({
-      result: { status: "success", data: { info: { kadena: { "kadena-targets": ["k:a"] } }, receivers: ["k:a"] } },
+      result: { status: "success", data: { info: { stoa: { "stoa-targets": ["k:a"] } }, receivers: ["k:a"] } },
     });
     const params = { patron: "PATRON-ACC", ownerAccount: "OWNER-ACC", apolloAccount: "APOLLO-ACC", publicKey: "PUB-KEY" };
     const result = await getDeployApiKeyInfo(params);
@@ -91,8 +91,13 @@ describe("deployApiKey — registry-backed builders", () => {
     expect(code).toContain(`(let*`);
     expect(code).toContain(`(info ${expectedInfoCall})`);
     expect(code).toContain(`(${namespace}.DALOS.UR_AccountStoa)`);
-    expect(code).toContain(`(at "kadena-targets" (at "kadena" info))`);
-    expect(result).toEqual({ info: { kadena: { "kadena-targets": ["k:a"] } }, receivers: ["k:a"] });
+    // `ClientInfo` has NO `kadena` key (02_IGNIS.pact `OuronetInfoV4`); the
+    // 2026-08-31 KDA→STOA sweep renamed the whole `ClientStoaCosts` set.
+    // `(at "kadena" info)` THROWS on the missing key, which fails the whole
+    // `let*` and blanks the screen — see zbom-stoa-cost-rename.test.ts.
+    expect(code).toContain(`(at "stoa-targets" (at "stoa" info))`);
+    expect(code).not.toContain("kadena");
+    expect(result).toEqual({ info: { stoa: { "stoa-targets": ["k:a"] } }, receivers: ["k:a"] });
   });
 
   it("getDeployApiKeyInfo returns null when required params are missing, without calling the reader", async () => {

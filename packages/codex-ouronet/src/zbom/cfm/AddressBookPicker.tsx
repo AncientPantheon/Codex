@@ -10,8 +10,15 @@ import { useAddressBook } from "../../hooks/index.js";
 import { useWatchList } from "../../hooks/index.js";
 import { useCodex } from "../../hooks/index.js";
 import { getSeedDisplayName, sortSeeds } from "../../ui/internal/seedNames.js";
-import { masterOuronetAccountName } from "@ancientpantheon/codex-core";
+import {
+  isMigrationSealed,
+  masterOuronetAccountName,
+  resolveMasterChainwebSeed,
+} from "@ancientpantheon/codex-core";
 import { codexIdPrimeName } from "@ancientpantheon/codex-ui/ui";
+import { useCodexStoreOptional } from "../../provider/index.js";
+import type { CodexStoreState } from "../../state/store.js";
+import type { IStoaChainSeed } from "../../types/entities.js";
 
 export interface AddressBookPickerProps {
   addressType: "ouronet" | "stoa";
@@ -36,6 +43,18 @@ export function AddressBookPicker({ addressType, onSelect, className }: AddressB
   const ref = useRef<HTMLDivElement>(null);
   const { ouro, kadena, pureKeypairs } = useWallet();
   const { codexMasterSeed } = useCodex();
+  // `migrationProgress` is not part of `useCodex()`'s view, so it is read
+  // through the NON-throwing store handle — the same
+  // `useCodexStoreOptional()((s) => s.migrationProgress)` form
+  // `OuronetAccountsTab`'s `useMasterOuronetIdentity` uses, and for the same
+  // reason: a picker mounted without a `<CodexProvider>` ancestor must
+  // degrade, never throw.
+  const codexStore = useCodexStoreOptional();
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const migrationProgress = codexStore
+    ? codexStore((st: CodexStoreState) => st.migrationProgress)
+    : undefined;
+  const sealed = isMigrationSealed(migrationProgress);
   const { entries: abEntries } = useAddressBook();
   const { entries: watchEntries } = useWatchList();
   const getAddressesByType = (t: string) => abEntries.filter((e) => e.type === t);
@@ -54,6 +73,30 @@ export function AddressBookPicker({ addressType, onSelect, className }: AddressB
   // the codex has one; null means "never settled", which keeps the positional
   // rule. See @ancientpantheon/codex-core's masterOuronetAccountName.
   const settledMasterAccountId = codexMasterSeed?.ouroAccountId ?? null;
+
+  // The Chainweb face of the same question, for the seed groups below. Three
+  // things here are load-bearing and all three mirror the account face in
+  // `OuronetAccountsTab`:
+  //   * the RESOLVED seed id, never the row's raw `chainwebSeedId` — the "a
+  //     dangling settled id falls THROUGH to the next-best seed" rule lives in
+  //     `resolveMasterChainwebSeed`, and the pure name helper cannot see it;
+  //   * gated on the SEAL — the master row is written at finalize and stays
+  //     re-writable until Apply, so a finalized-but-unapplied codex must move
+  //     no designation;
+  //   * `null`, not `undefined`, when unsettled — which is what makes the
+  //     helper fall back to the pre-settlement positional rule verbatim.
+  // The row + the seal travel too: the DISPLACED seed's "Former Master
+  // Chainweb Seed" designation comes from codex-core's seal-gated
+  // `isFormerMasterChainwebSeed`, which this file deliberately does not
+  // re-implement.
+  const seedIdentity = {
+    settledMasterChainwebSeedId: sealed
+      ? (resolveMasterChainwebSeed<IStoaChainSeed>(kadena, codexMasterSeed?.chainwebSeedId)?.id ??
+        null)
+      : null,
+    masterSeedRow: codexMasterSeed ?? null,
+    migrationProgress: migrationProgress ?? null,
+  };
 
   const entries: PickerEntry[] = [];
 
@@ -96,9 +139,9 @@ export function AddressBookPicker({ addressType, onSelect, className }: AddressB
       }
     });
     // 2. StoaChain accounts from seeds (grouped by display name, sorted)
-    const sortedSeeds = sortSeeds(kadena);
+    const sortedSeeds = sortSeeds(kadena, seedIdentity);
     sortedSeeds.forEach((seed) => {
-      const displayName = getSeedDisplayName(seed, sortedSeeds);
+      const displayName = getSeedDisplayName(seed, sortedSeeds, seedIdentity);
       seed.accounts.forEach((acc) => {
         const addr = `k:${acc.publicKey}`;
         entries.push({ address: addr, name: `${displayName} / acc ${acc.index}`, group: displayName });

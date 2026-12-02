@@ -39,7 +39,9 @@ import { MemoryLibraryStore } from "@ancientpantheon/codex-arweave";
 // zero-arg, single-shape type was all either call site had to type-check
 // against.
 import type { uploadAndTrack as RealUploadAndTrack } from "@ancientpantheon/codex-arweave";
-import { buildRealPanelDeps } from "../src/realArweaveAdapter";
+import type { KeygenWorkerMsg } from "@ancientpantheon/codex-arweave/keygen";
+import type { IOuroAccount } from "@ancientpantheon/codex-ouronet/types";
+import { buildRealPanelDeps, createKeygenWorker } from "../src/realArweaveAdapter";
 import { buildMockPanelDeps } from "../src/mockArweaveAdapter";
 import {
   buildArweaveWiring,
@@ -1307,5 +1309,143 @@ describe("buildRealPanelDeps — uploadFilesAndTrackSplit (arweave-split-bundle-
     ]);
     expect(typeof result.uploadId).toBe("string");
     expect(result.uploadId.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * `permaweb-pin-protection` T4: `buildRealPanelDeps().backupCodex`'s new,
+ * optional second `pins` parameter. Reuses the EXACT eligible-codex fixture
+ * shape `arweave-restore-eligibility-wiring.test.ts`'s own "ELIGIBLE: calls
+ * backupCodexToLibrary with codexPassword/..." spec already proves reaches
+ * a real `backupCodexToLibrary` call (a `FakeWorker` answering
+ * `checkArweaveRestoreEligibility`'s RSA-4096 re-derivation, so no real
+ * Worker/keygen is needed) — the only thing THIS describe block adds is the
+ * `pins` argument and the assertions on `masterSeedPin`/`standardApolloPin`/
+ * `pinKeygenWorkerFactory` in the options `backupCodexToLibrary` actually
+ * received.
+ */
+describe("buildRealPanelDeps().backupCodex — per-source PIN wiring (permaweb-pin-protection T4)", () => {
+  const TEST_PASSWORD = "correct horse battery staple";
+  const OWNER_ADDRESS = "pin-wiring-owner-address";
+  const OURONET_BITSTRING = "1".repeat(1600);
+  const DERIVED_ADDRESS = "pin-wiring-derived-address-0";
+  const STORED_PRIME_ARWEAVE_ADDRESS = DERIVED_ADDRESS;
+  const PRIME_ARWEAVE_SEED_BITSTRING = "1".repeat(800) + "0".repeat(800);
+  const STANDARD_APOLLO_BITSTRING = "1".repeat(400) + "0".repeat(624);
+  const FAKE_JWK = { kty: "RSA", n: "fake", e: "AQAB" };
+
+  const FAKE_PRIME_ACCOUNT: IOuroAccount = {
+    id: "ouro-prime",
+    version: "2",
+    isSmart: false,
+    address: "pin-wiring-prime-ouronet-address",
+    guard: null,
+    stoaChainLedger: null,
+    publicKey: "fake-pub",
+    secret: "fake-ciphertext",
+    backup: "",
+    isPrime: true,
+    originMode: "seedWords",
+    originCurve: "dalos",
+  };
+
+  /** A fake `Worker` that replies ASYNCHRONOUSLY from `postMessage` — mirrors
+   *  `arweave-restore-eligibility-wiring.test.ts`'s own `makeFakeWorker`
+   *  (this suite's resolver also awaits other async seams before the worker
+   *  is ever built, so a synchronous-emit fake would not be observed). */
+  function makeFakeWorker(address: string): Worker {
+    const worker = {
+      onmessage: null as ((ev: { data: KeygenWorkerMsg }) => void) | null,
+      onerror: null as ((ev: unknown) => void) | null,
+      posted: [] as unknown[],
+      postMessage(msg: unknown): void {
+        worker.posted.push(msg);
+        queueMicrotask(() => {
+          worker.onmessage?.({
+            data: { kind: "key", index: 0, jwk: {} as ArweaveJwk, address },
+          });
+          worker.onmessage?.({ data: { kind: "batch-done" } });
+        });
+      },
+      terminate(): void {},
+    };
+    return worker as unknown as Worker;
+  }
+
+  async function makeEntry(): Promise<ForeignKeyEntry> {
+    const encryptedKeyfile = await encryptStringV2(JSON.stringify(FAKE_JWK), TEST_PASSWORD);
+    return { id: OWNER_ADDRESS, chainId: ARWEAVE_CHAIN_ID, encryptedKeyfile, address: OWNER_ADDRESS };
+  }
+
+  /** The #0 `ForeignKeyEntry` generated for the Prime Arweave seed — mirrors
+   *  `arweave-restore-eligibility-wiring.test.ts`'s own `primeSeedIndexZeroEntry`. */
+  function primeSeedIndexZeroEntry(address: string): ForeignKeyEntry {
+    return {
+      id: "generated-key-id",
+      chainId: ARWEAVE_CHAIN_ID,
+      encryptedKeyfile: "irrelevant-ciphertext",
+      seedId: "seed-prime",
+      index: 0,
+      address,
+    };
+  }
+
+  async function makeEligibleDeps() {
+    const entry = await makeEntry();
+    return buildRealPanelDeps({
+      gatewayUrl: "https://arweave.example.invalid",
+      address: OWNER_ADDRESS,
+      foreignKeys: [entry, primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      getPassword: () => TEST_PASSWORD,
+      getExportJson: async () => '{"codex":"export"}',
+      primeOuronetAccountId: "ouro-prime",
+      primeOuronetAccount: FAKE_PRIME_ACCOUNT,
+      revealAccountSecret: async (id) => (id === "ouro-prime" ? OURONET_BITSTRING : null),
+      primeArweaveSeedId: "seed-prime",
+      revealArweaveSeedSecret: async (id) =>
+        id === "seed-prime" ? PRIME_ARWEAVE_SEED_BITSTRING : null,
+      revealStandardApolloBitstring: async () => STANDARD_APOLLO_BITSTRING,
+      workerFactory: () => makeFakeWorker(DERIVED_ADDRESS),
+    });
+  }
+
+  it("backupCodex(payload, { masterSeedPin }) calls backupCodexToLibrary with masterSeedPin, standardApolloPin undefined, and pinKeygenWorkerFactory === createKeygenWorker", async () => {
+    backupCodexToLibraryMock.mockClear();
+    const deps = await makeEligibleDeps();
+
+    await deps.backupCodex('{"codex":"export"}', { masterSeedPin: "123456" });
+
+    expect(backupCodexToLibraryMock).toHaveBeenCalledTimes(1);
+    const [, opts] = backupCodexToLibraryMock.mock.calls[0] as unknown as [
+      string,
+      {
+        masterSeedPin?: string;
+        standardApolloPin?: string;
+        pinKeygenWorkerFactory?: () => Worker;
+      },
+    ];
+    expect(opts.masterSeedPin).toBe("123456");
+    expect(opts.standardApolloPin).toBeUndefined();
+    expect(opts.pinKeygenWorkerFactory).toBe(createKeygenWorker);
+  });
+
+  it("calling backupCodex with no pins argument leaves pinKeygenWorkerFactory undefined and sets neither pin field", async () => {
+    backupCodexToLibraryMock.mockClear();
+    const deps = await makeEligibleDeps();
+
+    await deps.backupCodex('{"codex":"export"}');
+
+    expect(backupCodexToLibraryMock).toHaveBeenCalledTimes(1);
+    const [, opts] = backupCodexToLibraryMock.mock.calls[0] as unknown as [
+      string,
+      {
+        masterSeedPin?: string;
+        standardApolloPin?: string;
+        pinKeygenWorkerFactory?: () => Worker;
+      },
+    ];
+    expect(opts.masterSeedPin).toBeUndefined();
+    expect(opts.standardApolloPin).toBeUndefined();
+    expect(opts.pinKeygenWorkerFactory).toBeUndefined();
   });
 });

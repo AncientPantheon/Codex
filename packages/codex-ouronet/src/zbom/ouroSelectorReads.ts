@@ -159,7 +159,7 @@ export interface RegisterStoicTagFullInfoLive {
 
 /** Full INFO for registering a StoicTag — reads the CORRECT
  *  `CODEX.INFO_CODEX|RegisterStoicTag` AND resolves the STOA-split target
- *  Ouronet accounts (`kadena.kadena-targets`) to their actual k:/c: payment
+ *  Ouronet accounts (`stoa.stoa-targets`) to their actual k:/c: payment
  *  addresses via the CORRECT `DALOS.UR_AccountStoa`, in one `let*` read.
  *  Drop-in replacement for `@ouronet/ouronet-core`'s `getRegisterStoicTagInfo`
  *  — same params, same return shape, same "missing arg ⇒ null" behavior. */
@@ -173,7 +173,7 @@ export async function getRegisterStoicTagInfoLive(
     const pactCode =
       `(let*` +
       `  ((info (${KADENA_NAMESPACE}.CODEX.INFO_CODEX|RegisterStoicTag "${patron}" "${tagName}" "${account}"))` +
-      `   (receivers (map (${KADENA_NAMESPACE}.DALOS.UR_AccountStoa) (at "kadena-targets" (at "kadena" info)))))` +
+      `   (receivers (map (${KADENA_NAMESPACE}.DALOS.UR_AccountStoa) (at "stoa-targets" (at "stoa" info)))))` +
       `  { "info": info, "receivers": receivers })`;
     const response = await pactRead(pactCode, { tier: "T5" });
     if (response?.result && response.result.status !== "failure") {
@@ -220,7 +220,7 @@ export async function getDeployStandardAccountInfoLive(
     const pactCode =
       `(let*` +
       `  ((info (${KADENA_NAMESPACE}.INFO-ONE.INFO_DALOS|DeployStandardAccount "${account}"))` +
-      `   (receivers (map (${KADENA_NAMESPACE}.DALOS.UR_AccountStoa) (at "kadena-targets" (at "kadena" info)))))` +
+      `   (receivers (map (${KADENA_NAMESPACE}.DALOS.UR_AccountStoa) (at "stoa-targets" (at "stoa" info)))))` +
       `  { "info": info, "receivers": receivers })`;
     const response = await pactRead(pactCode, { tier: "T5" });
     if (response?.result?.status === "success") {
@@ -258,7 +258,7 @@ export async function getDeploySmartAccountInfoLive(
     const pactCode =
       `(let*` +
       `  ((info (${KADENA_NAMESPACE}.INFO-ONE.INFO_DALOS|DeploySmartAccount "${account}"))` +
-      `   (receivers (map (${KADENA_NAMESPACE}.DALOS.UR_AccountStoa) (at "kadena-targets" (at "kadena" info)))))` +
+      `   (receivers (map (${KADENA_NAMESPACE}.DALOS.UR_AccountStoa) (at "stoa-targets" (at "stoa" info)))))` +
       `  { "info": info, "receivers": receivers })`;
     const response = await pactRead(pactCode, { tier: "T5" });
     if (response?.result?.status === "success") {

@@ -17,9 +17,20 @@
  * Differences from OuronetUI:
  *   - State comes from the package Zustand store (`useCodex` / `useActiveWallet`)
  *     instead of the Redux `useWallet()` context.
- *   - `primeAccount` resolves via the explicit `isPrime` flag (the package's
- *     causal CodexPrime model), falling back to positional `accounts[0]` for
- *     legacy codices that predate the flag.
+ *   - `primeAccount` comes from `useMasterPatronAccount` — the codex's Codex
+ *     Ouronet Master, resolved by IDENTITY (settled
+ *     `codexMasterSeed.ouroAccountId`), then `isPrime`, then position 0.
+ *
+ *     THAT IS A CHANGE OF MEANING, stated outright: this hook used to resolve
+ *     the slot as `accounts.find((a) => a.isPrime) ?? accounts[0]`, which
+ *     never consulted the settled master at all. On a SETTLED (migrated)
+ *     codex both of those answers are the DISPLACED LEGACY PRIME, and the
+ *     patron is the account that PAYS THE IGNIS and whose keys get attached
+ *     as signers — so the slot paid and signed with the wrong account. The
+ *     user-facing vocabulary (`patronSelectionMode: "prime"`, the "Codex
+ *     Prime" label below) is deliberately left alone; read it as "the codex's
+ *     own principal account", which is what `accounts[0]` happened to be
+ *     before the eligibility wizard existed. See `useMasterPatronAccount`.
  *   - `codexPubs` is built as `buildCodexPubSet(seeds, [], pureKeypairs)` —
  *     the package models accounts only as nested `seeds[].accounts[]` (no flat
  *     `stoaChainAccounts` mirror), matching `InternalCodexResolver.listCodexPubs`.
@@ -31,6 +42,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { getIgnisBalance as defaultGetIgnisBalance } from "../debouncer/monitoredReads.js";
 import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
 import { useCodex } from "../../hooks/index.js";
+import { useMasterPatronAccount } from "./useMasterPatronAccount.js";
 import { useActiveWallet } from "../../hooks/index.js";
 import type { IOuroAccount, PatronSelectionMode } from "../../types/entities.js";
 
@@ -78,10 +90,10 @@ export function usePatronAutoSelect(
     "wealthiest") as PatronSelectionMode;
 
   const accounts: IOuroAccount[] = ouroAccounts ?? [];
-  const primeAccount = useMemo<IOuroAccount | null>(
-    () => accounts.find((a) => a.isPrime) ?? accounts[0] ?? null,
-    [accounts],
-  );
+  // The "Codex Prime" patron slot = the codex's Codex Ouronet Master, by
+  // identity. See the header's "Differences from OuronetUI" note for why this
+  // is no longer `isPrime`-or-position.
+  const primeAccount = useMasterPatronAccount(accounts);
   const residentAccount = activeOuroAccount ?? null;
 
   const [patronMode, setPatronMode] = useState<PatronMode>("prime");

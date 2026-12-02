@@ -295,7 +295,13 @@ describe("CodexIdPage — standalone, direct mount (no ArweavePanel tab bar invo
     const modal = screen.getByTestId("codex-backup-wizard-modal");
     fireEvent.click(within(modal).getByTestId("codex-backup-start"));
     fireEvent.click(await within(modal).findByTestId("codex-backup-permanence-accept"));
-    await waitFor(() => expect(backupCodex).toHaveBeenCalledWith(exportJson));
+    fireEvent.click(await within(modal).findByTestId("codex-backup-pin-continue"));
+    await waitFor(() =>
+      expect(backupCodex).toHaveBeenCalledWith(exportJson, {
+        masterSeedPin: undefined,
+        standardApolloPin: undefined,
+      }),
+    );
 
     const result = await within(modal).findByTestId("codex-backup-result");
     expect(result.textContent).toContain(resultId);

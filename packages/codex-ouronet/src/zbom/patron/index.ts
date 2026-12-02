@@ -9,6 +9,10 @@ export type {
   PatronMode,
   PatronSelectionDefaults,
 } from "./usePatronSelectionDefaults.js";
+export {
+  useMasterPatronAccount,
+  useSettledMasterAccountId,
+} from "./useMasterPatronAccount.js";
 export { usePatronAutoSelect } from "./usePatronAutoSelect.js";
 export type {
   PatronAutoSelectOptions,

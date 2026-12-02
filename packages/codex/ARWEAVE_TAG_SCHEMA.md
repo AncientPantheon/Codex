@@ -101,10 +101,81 @@ version this project has ever shipped.
 | 9 | `Codex-Asset-Type` | The NFT asset kind (one of `NFT_ASSET_TYPES`: `"image"`, `"audio"`, `"video"`, `"document"`, `"archive"`, `"model"`, `"exotic"`). | Present if and only if `category === "nft-data"` — a two-way implication: supplying `assetType` without `category: "nft-data"` throws, and `category: "nft-data"` without `assetType` throws. | `arweave-upload-categories` T1. |
 | 10 | `Codex-App-Id` | A stable identifier reused across one app/site's own uploads (e.g. a backup's `codexIdentity.formatted`). | Present only when the caller supplies `appId`; omitted otherwise. Independent of `appVersion` — either may appear without the other. | `arweave-upload-categories` T1. |
 | 11 | `Codex-App-Version` | A free-text label on this one specific upload (e.g. a backup's `lastUpdatedAt`). | Present only when the caller supplies `appVersion`; omitted otherwise. Independent of `appId`. | `arweave-upload-categories` T1. |
-| 12 | `Codex-Encrypted` | `"true"` or `"false"` (the literal string) — whether this item's content bytes are ciphertext. | Present whenever the caller EXPLICITLY supplies `encrypted` (`true` or `false`) — unlike `Codex-Category`, a `false` value is still emitted, never omitted, so "was this encrypted" is never ambiguous on a real upload. Omitting `encrypted` entirely emits no tag at all (backward compatible with every pre-encryption caller). | `arweave-upload-encryption` T2. |
-| 13 | `Codex-Encryptor` | The encrypting account's public address only (an OURONET address, not an Arweave address — a different chain, a different address format; `arweave-core` validates only that a non-empty string was supplied, never the Ouronet address shape itself, since this package has zero dependency on any `codex-*` package). | Present if and only if `encrypted === true` — a two-way implication: supplying `encryptorAddress` without `encrypted === true` throws, and `encrypted === true` without `encryptorAddress` throws. | `arweave-upload-encryption` T2. |
-| 14 | `Codex-Encryption-Version` | Which encryption PROCEDURE (see §3 below) produced this item's ciphertext — distinct from `Codex-Tag-Schema-Version`, which versions the tags, not any one tag's cryptographic meaning. | Present if and only if `encrypted === true` — the same two-way implication as `Codex-Encryptor`, with one difference: UNLIKE `Codex-App-Id`/`Codex-App-Version`, this field is NEVER optional once `encrypted === true`. An encrypted upload with no stamped procedure version is exactly the permanent-data risk this tag exists to close — Arweave data can never be retroactively re-tagged with a procedure version after the fact. Callers always pass the pinned `CODEX_ENCRYPTION_VERSION_CURRENT`, never a free-form value. | `arweave-tag-schema-spec` T1. |
-| 15 | `Codex-Path` | The file's path relative to the upload root, subfolders preserved with forward slashes (e.g. `"sub/dir/file.txt"`). Module-local to `bundle.ts` (`const TAG_CODEX_PATH = "Codex-Path"`) — **not exported from `arweave-core`'s public barrel** (`src/index.ts`); any consumer needing to read this tag back (e.g. `codex-arweave`'s `library/flow.ts`/`panel/LibraryArea.tsx`) re-declares the same literal locally rather than importing it. | Present only on FILE items of a bundle upload (`uploadBundle`'s multi-file/folder path), carried as an `appMetadata` entry — never emitted by the single-file `uploadData` path, and never present on the bundle's own manifest item. | Introduced alongside bundle uploads (Phase 4 T6), predates the `arweave-tag-schema-spec` topic. |
+| 12 | `Codex-Encrypted` | `"true"` or `"false"` (the literal string) — whether this item's content bytes are ciphertext. A fact about the BYTES ONLY: it says nothing about WHICH procedure produced them (that is tag 14 or tag 15, below) and nothing about who can decrypt them. | Present whenever the caller EXPLICITLY supplies `encrypted` (`true` or `false`) — unlike `Codex-Category`, a `false` value is still emitted, never omitted, so "was this encrypted" is never ambiguous on a real upload. Omitting `encrypted` entirely emits no tag at all (backward compatible with every pre-encryption caller). **A reader MUST NOT treat this tag as authoritative when tag 15 (`Codex-Backup-Encryption-Version`) is present — see tag 15's own row.** | `arweave-upload-encryption` T2. |
+| 13 | `Codex-Encryptor` | The encrypting account's public address only (an OURONET address, not an Arweave address — a different chain, a different address format; `arweave-core` validates only that a non-empty string was supplied, never the Ouronet address shape itself, since this package has zero dependency on any `codex-*` package). | Present if and only if `encrypted === true` AND this upload's procedure is §3's (i.e. tag 15 is absent) — a two-way implication: supplying `encryptorAddress` without `encrypted === true` throws, and `encrypted === true` without EITHER `encryptorAddress` or tag 15 throws. `encryptorAddress` alongside tag 15 is refused outright (`mutually-exclusive-encryptor`): a codex-backup envelope has no encrypting account, and naming one would both be false forever and permanently implicate that account in `checkAccountEncryptedArweaveUploads`'s own `Codex-Encryptor` chain query. | `arweave-upload-encryption` T2. |
+| 14 | `Codex-Encryption-Version` | Which encryption PROCEDURE (see §3 below) produced this item's ciphertext — distinct from `Codex-Tag-Schema-Version`, which versions the tags, not any one tag's cryptographic meaning. | Present if and only if `encrypted === true` AND this upload's procedure is §3's (i.e. tag 15 is absent) — the same implication as `Codex-Encryptor`, with one difference: UNLIKE `Codex-App-Id`/`Codex-App-Version`, a procedure version is NEVER optional once `encrypted === true`. An encrypted upload with no stamped procedure version is exactly the permanent-data risk this tag exists to close — Arweave data can never be retroactively re-tagged with a procedure version after the fact. Callers always pass the pinned `CODEX_ENCRYPTION_VERSION_CURRENT`, never a free-form value. Mutually exclusive with tag 15 (`mutually-exclusive-encryption-version`): one upload's bytes were produced by exactly ONE procedure, and a reader of permanent data must never have to choose between two stamped answers. | `arweave-tag-schema-spec` T1. |
+| 15 | `Codex-Backup-Encryption-Version` | Which codex-backup dual-key ENVELOPE procedure (see §4 below) produced this item's ciphertext — a version axis fully independent of tag 14, protecting a different payload shape with a different unlock mechanism (the codex's own seed/identity material, never an encrypting account). **THE AUTHORITATIVE PROCEDURE STAMP FOR A CODEX-BACKUP UPLOAD: a reader that finds this tag MUST treat the item's bytes as §4 ciphertext regardless of what `Codex-Encrypted` says.** That override is not cosmetic — see "Reading a codex-backup posted before the encryption marker was corrected" below. | Present if and only if `encrypted === true` (the same two-way implication as tags 13/14) and mutually exclusive with BOTH of them. Hardcoded by `uploadCodexBackup` together with `encrypted: true`, exactly as that function hardcodes `Codex-Category: codex-backup` — `UploadCodexBackupParams` has no field for either, so no caller can state, omit, or override them, and no codex-backup can be posted without its procedure version stamped. The tag name is RESERVED against `appMetadata`, so it can be neither duplicated nor forged onto a non-backup item. Value is always the pinned `CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT`. | `codex-backup-envelope-encryption` T3 (as an `appMetadata` entry); promoted to a structural, caller-unsettable tag alongside the `Codex-Encrypted: "true"` correction. |
+| 16 | `Codex-Path` | The file's path relative to the upload root, subfolders preserved with forward slashes (e.g. `"sub/dir/file.txt"`). Module-local to `bundle.ts` (`const TAG_CODEX_PATH = "Codex-Path"`) — **not exported from `arweave-core`'s public barrel** (`src/index.ts`); any consumer needing to read this tag back (e.g. `codex-arweave`'s `library/flow.ts`/`panel/LibraryArea.tsx`) re-declares the same literal locally rather than importing it. | Present only on FILE items of a bundle upload (`uploadBundle`'s multi-file/folder path), carried as an `appMetadata` entry — never emitted by the single-file `uploadData` path, and never present on the bundle's own manifest item. | Introduced alongside bundle uploads (Phase 4 T6), predates the `arweave-tag-schema-spec` topic. |
+
+### The two encryption-procedure axes, and how a reader chooses between them
+
+An upload's bytes were produced by at most ONE procedure, so exactly one
+procedure stamp is ever posted. `Codex-Encrypted` answers only "are these
+bytes ciphertext"; the stamp answers "by what procedure", and the stamp is
+what a decrypt path MUST branch on:
+
+| On the upload | Means | Decrypt via |
+|---|---|---|
+| `Codex-Encrypted: "false"`, no stamp | plaintext bytes | nothing |
+| `Codex-Encrypted: "true"` + `Codex-Encryptor` + `Codex-Encryption-Version` | §3's per-file account encryption | §3, under that account's key |
+| `Codex-Encrypted: "true"` + `Codex-Backup-Encryption-Version` | §4's codex-backup dual-key envelope | §4, under the Master Seed or Standard Apollo bitstring |
+| `Codex-Backup-Encryption-Version` present, `Codex-Encrypted: "false"` | §4's envelope on a blob posted BEFORE the marker correction — see below | §4, exactly as above |
+
+`buildUploadTags` enforces this as validation, not convention: supplying both
+stamps, or either stamp without `encrypted === true`, throws
+`InvalidUploadParamsError`; and `encrypted === true` with NEITHER stamp throws
+too (an encrypted upload with no stamped procedure is exactly the
+permanent-data risk the stamps exist to close).
+
+#### Reading a codex-backup posted before the encryption marker was corrected
+
+`uploadCodexBackup` originally passed `encrypted: false`, on the grounds that
+the payload was "already ciphertext from the codex's own export cipher". That
+reasoning expired when §4's envelope landed — the posted bytes became one
+opaque EDEK blob — but the `false` was not corrected at the same time. Every
+codex-backup posted in that window therefore carries, permanently and
+un-retaggably:
+
+```
+Codex-Category: codex-backup
+Codex-Encrypted: "false"                 <- WRONG. The bytes ARE ciphertext.
+Codex-Backup-Encryption-Version: "1"     <- correct, and present from the
+                                            moment the envelope shipped.
+```
+
+A backup posted after the correction carries the identical tags except
+`Codex-Encrypted: "true"`. So the rule stated in tag 15's row —
+**`Codex-Backup-Encryption-Version` present ⇒ §4 ciphertext, whatever
+`Codex-Encrypted` says** — is precisely what makes BOTH eras readable by one
+code path, and it is why the correction did not require (and must never
+require) re-tagging anything. Concretely, for a codex-backup upload:
+
+- the stamp's PRESENCE is the signal; `Codex-Encrypted` is redundant
+  confirmation going forward and known-stale on the older blobs;
+- `Codex-Encrypted: "false"` on an item carrying the stamp MUST NOT be read as
+  "plaintext" — a reader doing so hands a user raw ciphertext labelled as
+  their codex;
+- a reader MUST NOT infer §3's account-decrypt procedure from
+  `Codex-Encrypted: "true"` alone; the absence of `Codex-Encryptor` is not an
+  error to report, it is the correct shape for §4.
+
+The pre-envelope era needs no rule of its own: no real backup was ever made
+under the previous `Codex-Backup-Recovery-Key` mechanism (§4's "now-fully-
+removed prior mechanism"), so there is no codex-backup upload anywhere that
+lacks this stamp.
+
+**Why this is not a `Codex-Tag-Schema-Version` bump** (§1's rule: bump only
+when a REQUIRED tag's shape or MEANING changes): no tag's documented meaning
+changed here. `Codex-Encrypted` meant "are these content bytes ciphertext"
+before and after — codex-backup uploads were simply posting the WRONG VALUE
+for it, which is a defect in a caller, not a change to the contract.
+`Codex-Backup-Encryption-Version` kept both its name and its meaning; only its
+emission moved from an `appMetadata` entry to a structural, caller-unsettable
+tag, and it remains OPTIONAL at the `buildUploadTags` layer (§1: "adding a new
+OPTIONAL tag is never a version bump"). What DID change is a cross-tag
+VALIDATION rule — `encrypted === true` is now satisfiable by either stamp —
+which constrains new uploads without reinterpreting a single byte of an old
+one.
 
 ### The file-vs-manifest tagging asymmetry (bundle uploads only)
 
@@ -290,8 +361,14 @@ wrapped-key tags, one per recognized unlock path.
    tags (one for IDEK, one for EDEK).
 6. Post the step-3 opaque blob (the base64 string from step 4, UTF-8-encoded
    to bytes) as the upload's data payload, `Content-Type: application/json`,
-   `Codex-Category: codex-backup`, together with every wrapped-key tag from
-   step 5 plus `Codex-Backup-Encryption-Version: "1"` and `Codex-Form-Version`
+   `Codex-Category: codex-backup`, `Codex-Encrypted: "true"` (the bytes ARE
+   ciphertext — see §2's "two encryption-procedure axes" section, and its note
+   on blobs posted before that marker was corrected), together with every
+   wrapped-key tag from step 5 plus `Codex-Backup-Encryption-Version: "1"`
+   (both of these last two emitted STRUCTURALLY by `uploadCodexBackup`, which
+   hardcodes them exactly as it hardcodes the category — not caller-supplied,
+   not an `appMetadata` entry, and reserved against being duplicated or
+   forged through one) and `Codex-Form-Version`
    (carrying `@ancientpantheon/codex-core`'s real `CODEX_FORM_VERSION`
    constant — the product-facing "shape of the codex" version, NOT a
    timestamp; a prior, now-removed convention derived this tag from the
@@ -354,15 +431,20 @@ keygen-at-position costs ~6.7s per key, and the underlying primitive always
 force-generates index 0 alongside whatever position is requested (so ~13.4s
 per call), making cheap validation-first mandatory.
 
-Deriving the keygen position from the PIN: `position = 1 + (Number(pin) %
-RSA4096_MAX_INDEX)`, where `RSA4096_MAX_INDEX = 0xffffffff` (the
+Deriving the keygen position from the PIN: `position = 2 + (Number(pin) %
+(RSA4096_MAX_INDEX - 1))`, where `RSA4096_MAX_INDEX = 0xffffffff` (the
 `@ouronet/dalos-crypto/rsa4096` keygen-at-position primitive's own uint32
-index ceiling). The `+ 1` guarantees the result is NEVER `0` — index 0 is
-the seed's already-PUBLIC primary address, and a PIN reducing to it would
-silently defeat that PIN's own secrecy entirely. (Two different PINs
-reducing to the same non-zero position does not weaken either PIN's
-brute-force resistance — the ~6.7s cost is paid once per PIN VALUE an
-attacker tries, not once per distinct position.)
+index ceiling). The `+ 2` guarantees the result is NEVER `0` and NEVER `1`
+— position 0 is the seed's already-PUBLIC primary address, and position 1
+is one of the two positions (`MASTER_ARWEAVE_POSITIONS = [0, 1]`) whose
+FULL private key material this app already derives and stores elsewhere;
+a PIN reducing to either would be openable with no PIN at all by anyone
+holding an exported keyfile. (An attacker holding the source bitstring
+enumerates *positions*, never PIN strings, so brute-force resistance is
+capped at 2^32 keygens regardless of how many digits the PIN has: a
+15-digit PIN is worth at most 2^32 guesses, not 10^15. The stated 6-digit
+floor remains valid and is unaffected by this correction — 10^6 is still
+comfortably below 2^32.)
 
 An RSA-4096 keypair is then derived at that position from the SAME source
 bitstring (Master Seed's or Standard Apollo's), via the existing

@@ -8,8 +8,8 @@
  *   RENAME  (ouronet-ns.TS01-C4.PYTHIA|C_UpdateDualConsumerLane patron executor dual-link-key new-name)
  *           INFO (ouronet-ns.PYTHIA.INFO_PYTHIA|UpdateDualConsumerLane patron dual-link-key new-name)  — verified, 3-arg, UNCHANGED
  *           → 100 STOA (UNDISCOUNTED), a 4-way split (same shape as account
- *             activation): `info.kadena["kadena-targets"]` (4 accounts) +
- *             `["kadena-split"]` (4 amounts) resolved to k:/c: receivers via
+ *             activation): `info.stoa["stoa-targets"]` (4 accounts) +
+ *             `["stoa-split"]` (4 amounts) resolved to k:/c: receivers via
  *             `DALOS.UR_AccountStoa` — costs + receivers come from the chain, so
  *             they never drift when the on-chain price/targets change.
  *
@@ -74,7 +74,7 @@ export async function getRenameDualLaneInfo(
       `(let*` +
       `  ((info ${infoCall})` +
       // DALOS.UR_AccountStoa is not a registered entrypoint — view helper, no registry data describes it.
-      `   (receivers (map (${namespace}.DALOS.UR_AccountStoa) (at "kadena-targets" (at "kadena" info)))))` +
+      `   (receivers (map (${namespace}.DALOS.UR_AccountStoa) (at "stoa-targets" (at "stoa" info)))))` +
       `  { "info": info, "receivers": receivers })`;
     const response = await pactRead(pactCode, { tier: "T5" });
     if (response?.result && response.result.status !== "failure") {

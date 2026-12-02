@@ -102,6 +102,7 @@ export async function uploadData(
     encrypted: params.encrypted,
     encryptorAddress: params.encryptorAddress,
     encryptionVersion: params.encryptionVersion,
+    backupEncryptionVersion: params.backupEncryptionVersion,
   });
 
   const posted = await postArweaveData(

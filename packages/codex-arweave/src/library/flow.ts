@@ -53,8 +53,11 @@ import {
   TAG_CODEX_BACKUP_EDEK_MASTERSEED_PIN,
   TAG_CODEX_BACKUP_IDEK_STANDARDAPOLLO_PIN,
   TAG_CODEX_BACKUP_EDEK_STANDARDAPOLLO_PIN,
-  TAG_CODEX_BACKUP_ENCRYPTION_VERSION,
-  CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT,
+  // NOTE: `TAG_CODEX_BACKUP_ENCRYPTION_VERSION`/
+  // `CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT` are deliberately NOT imported
+  // here any more — that stamp is emitted structurally by `uploadCodexBackup`
+  // itself (see `backupCodexToLibrary`'s step 5), so this module no longer
+  // states the envelope's procedure version at all.
   TAG_CODEX_FORM_VERSION,
   type Tag,
   type UploadParams,
@@ -786,6 +789,25 @@ export async function performUploadAndTrack(
   return result;
 }
 
+/**
+ * A deferred Winston fee-cap quote for {@link
+ * BackupCodexToLibraryOptions.maxRewardWinston}: given the FINISHED payload's
+ * exact byte length (the opaque envelope blob's own UTF-8 byte count — the
+ * same number `postArweaveData` will price), resolve the ceiling this upload
+ * may pay.
+ *
+ * Deliberately NOT added to arweave-core's own `maxRewardWinston` (which
+ * stays a plain `bigint`): that layer already knows the byte size it is
+ * pricing and must receive an ALREADY-DECIDED ceiling — "the caller states
+ * their ceiling before any gateway is contacted" is `postArweaveData`'s own
+ * documented contract, and a callback evaluated down there would hand the
+ * fee decision back to code the protocol layer does not control. This
+ * function is the one place that both knows the final bytes and sits above
+ * that boundary, so the callback is resolved HERE and a plain `bigint` is
+ * what crosses into arweave-core — unchanged for every other upload path.
+ */
+export type BackupFeeCapQuote = (byteSize: number) => Promise<bigint>;
+
 /** Options for {@link backupCodexToLibrary}. */
 export interface BackupCodexToLibraryOptions {
   /** The Library persistence seam the pending entry is appended to. */
@@ -795,8 +817,32 @@ export interface BackupCodexToLibraryOptions {
   /** The uploader's keyfile. Per-call transient — never cached, never persisted
    *  in any entry. */
   jwk: ArweaveJwk;
-  /** REQUIRED fee cap, in Winston, forwarded verbatim to `uploadCodexBackup`. */
-  maxRewardWinston: bigint;
+  /**
+   * REQUIRED fee cap, in Winston — either a ready `bigint` (forwarded
+   * verbatim to `uploadCodexBackup`, exactly as before) or a QUOTE CALLBACK
+   * resolved against the real posted payload's byte length once the envelope
+   * exists ({@link BackupFeeCapQuote}).
+   *
+   * The callback form exists because a `bigint` cannot be computed correctly
+   * by this function's CALLER: the caller has only the plaintext export,
+   * while what gets posted is the opaque EDEK blob — every secret field
+   * re-encrypted to base64(IV‖ciphertext), the whole resulting JSON
+   * re-serialized pretty-printed and encrypted to base64(IV‖ciphertext)
+   * again. The real app sized its cap off the plaintext length and buffered
+   * it 1.2x, which the genuine inflation exceeds, so the gateway's honest
+   * quote came in above the cap and EVERY real backup refused with
+   * `RewardExceedsCapError` before building or signing. Raising the
+   * multiplier would only move that guess; the byte count is knowable
+   * exactly, and only here.
+   *
+   * The cap itself is NOT relaxed by this: it exists so a fee spike between
+   * quote and post cannot drain the wallet, and it is still enforced
+   * verbatim by `postArweaveData` one layer down. A callback that throws, or
+   * that resolves anything other than a `bigint`, REFUSES the backup rather
+   * than posting uncapped (arweave-core compares with `reward > cap`, and a
+   * non-bigint there silently evaluates to "no cap at all").
+   */
+  maxRewardWinston: bigint | BackupFeeCapQuote;
   /** Injectable per-endpoint gateway-API factory, forwarded verbatim to
    *  `uploadCodexBackup` — tests inject a fake so no real, permanent upload is
    *  ever made. */
@@ -1063,23 +1109,34 @@ const RSA4096_MAX_INDEX = 0xffffffff;
  * exact under `Number.MAX_SAFE_INTEGER` (the 15-digit ceiling's own
  * justification) — but the underlying keygen-at-position primitive only
  * accepts indices in `[0, RSA4096_MAX_INDEX]` (a uint32), far smaller than a
- * 15-digit PIN's own range. This function reduces the PIN into that range
- * via modulo, then adds 1 (equivalently: reduces modulo
- * {@link RSA4096_MAX_INDEX}, not `RSA4096_MAX_INDEX + 1`, before the +1) so
- * the result can NEVER be 0 — index 0 is the seed's already-PUBLIC primary
- * address (`deriveArweaveSeedAtPositionZero`), and a PIN that happened to
- * reduce to it would silently defeat that PIN's secrecy entirely.
+ * 15-digit PIN's own range. This function reduces the PIN into that range via
+ * modulo, then adds 2 (equivalently: reduces modulo
+ * {@link RSA4096_MAX_INDEX} `- 1`, before the +2) so the result can NEVER be
+ * 0 OR 1 — those are the two positions, `MASTER_ARWEAVE_POSITIONS = [0, 1]`
+ * (`CodexIdPage.tsx`), whose FULL private JWK this app already derives and
+ * stores elsewhere. Index 0 is the seed's already-PUBLIC primary address
+ * (`deriveArweaveSeedAtPositionZero`); index 1 is the second position whose
+ * private key material is likewise already held by the app (not secret to a
+ * PIN at all). A PIN that reduced to EITHER — e.g. `"000000"`, or any
+ * multiple of 4294967295 under the OLD (pre-permaweb-pin-protection) formula
+ * that excluded only position 0 — would have been openable by anyone
+ * holding an exported keyfile, with no PIN required at all. The result
+ * always lands in `{2, ..., RSA4096_MAX_INDEX}`, still within the keygen
+ * primitive's own `[0, RSA4096_MAX_INDEX]` uint32 range.
  *
- * Two DIFFERENT PINs reducing to the SAME non-zero position does not weaken
- * either PIN's own brute-force resistance: design.md's ~6.7s-per-guess cost
- * is paid once per PIN VALUE an attacker tries (this function runs on every
- * guess, not once per distinct position) — a collision only means some
- * OTHER, un-entered PIN would also unlock the same wrap, never that the
- * correct PIN became any cheaper to find.
+ * Collision resistance is capped at `RSA4096_MAX_INDEX` (2^32) regardless of
+ * PIN digit count, NOT 10^(digit count): an attacker holding the source
+ * bitstring enumerates *positions* directly (at most 2^32 of them), never PIN
+ * strings — a single keygen at a given position opens EVERY PIN value that
+ * reduces to it, so a 15-digit PIN is worth at most 2^32 guesses to such an
+ * attacker, not 10^15. The 6-digit floor design.md's brute-force-cost
+ * analysis assumes (10^6 < 2^32) is unaffected by this — that floor was
+ * already correct; only the ceiling claim scaling with digit count was ever
+ * wrong.
  */
-function pinToKeygenPosition(pin: string): number {
+export function pinToKeygenPosition(pin: string): number {
   const asNumber = Number(pin);
-  return 1 + (asNumber % RSA4096_MAX_INDEX);
+  return 2 + (asNumber % (RSA4096_MAX_INDEX - 1));
 }
 
 /**
@@ -1260,6 +1317,36 @@ async function decryptFromIvPrefixedBase64(dek: CryptoKey, encoded: string): Pro
 }
 
 /**
+ * The Master Seed wrap source's EXACT bitstring width: the DALOS Genesis
+ * ellipse's own `baseBitLength`, identical to `seeds/resolveSeedBitString.ts`'s
+ * already-shipped `SEED_BIT_LENGTH` gate ("EXACTLY 1600 bits out, or refusal.
+ * Never pad, never truncate") and to `@ouronet/dalos-crypto/registry`'s
+ * `DalosGenesis.metadata.baseBitLength`.
+ *
+ * Reproduced as a plain numeric literal rather than imported, for the SAME
+ * reason {@link RSA4096_MAX_INDEX}/{@link BASE49_ALPHABET} already are: this
+ * module sits inside the `src/library/**` StoaChain/DALOS-free isolation
+ * boundary (`tests/e2-stoachain-isolation.test.ts`'s static import scan),
+ * and `resolveSeedBitString.ts` reaches `@ouronet/dalos-crypto/gen1`. A pure
+ * width is not a cryptographic primitive. `tests/backup-envelope-wrap-
+ * shape.test.ts` cross-checks BOTH constants below against the real
+ * primitives' own declared `baseBitLength`, so a drift surfaces as a failing
+ * spec rather than silently.
+ */
+const MASTER_SEED_BIT_LENGTH = 1600;
+
+/**
+ * The Standard Apollo wrap source's EXACT bitstring width: APOLLO's own
+ * per-half width (`@ouronet/dalos-crypto/registry`'s
+ * `Apollo.metadata.baseBitLength`; `codex-ouronet`'s
+ * `codex-identity/derivation.ts` splits its 2048-bit seed into two
+ * `APOLLO_BITS_PER_HALF = 1024` halves, and a half's own private-key
+ * `bitString` is always exactly this wide — zero-PADDED by the primitive, so
+ * a short value is never a legitimate "small scalar", always a bug).
+ */
+const STANDARD_APOLLO_BIT_LENGTH = 1024;
+
+/**
  * Throws a specific, named error for the first of
  * {@link BackupCodexToLibraryOptions}'s 4 envelope-load-bearing fields
  * (`codexPassword`/`primeArweaveSeedBitstring`/`standardApolloBitstring`/
@@ -1270,6 +1357,30 @@ async function decryptFromIvPrefixedBase64(dek: CryptoKey, encoded: string): Pro
  * unwrapped/weaker/wrong-but-claimed-successful backup. See this function's
  * own doc comment for why these 4 are PRECONDITIONS, not optional add-ons,
  * in this design.
+ *
+ * ALSO gates the SHAPE of the two wrap-source bitstrings — exact width and
+ * binary-digits-only, per source ({@link MASTER_SEED_BIT_LENGTH} /
+ * {@link STANDARD_APOLLO_BIT_LENGTH}). This is the funds-critical half of
+ * this function, and it is NOT redundant with {@link bitstringToScalar}'s
+ * `BigInt("0b" + ...)` parse: that parse rejects a non-binary CHARACTER and
+ * nothing else, so before this gate a TRUNCATED, PADDED, or CONCATENATED
+ * bitstring wrapped successfully, posted successfully, and produced a
+ * permanently unopenable blob — no restorer can ever reproduce a value the
+ * codex never held. Arweave cannot be re-tagged or repaired, so the only
+ * safe direction to fail is "refuse to post": a refusal costs one button
+ * press, a wrong post costs the backup forever. The real precedent is
+ * recorded in `docs/work/codex-backup-bitstring-reveal-bug/debug-findings.md`
+ * (a 286-character base-49 private SCALAR arriving where a 1600-bit
+ * bitstring was required; it surfaced loudly there ONLY because the PIN path
+ * happens to validate downstream — the Default path, the one the app
+ * actually uses, had no check at all).
+ *
+ * The thrown message names the field, the required width, and the width
+ * actually received, but NEVER the value: these bitstrings are the user's
+ * private key material, which `BackupCodexToLibraryOptions` documents as
+ * never logged and never echoed — and an error message is a log line in
+ * every practical sense. (`BigInt`'s own failure message, the only previous
+ * gate, pasted the ENTIRE bitstring into the error.)
  */
 function requireEnvelopeInputs(opts: BackupCodexToLibraryOptions): void {
   const required: Array<[string, unknown]> = [
@@ -1286,6 +1397,128 @@ function requireEnvelopeInputs(opts: BackupCodexToLibraryOptions): void {
           "an ineligible or un-derivable codex must not call this function at all.",
       );
     }
+  }
+
+  const wrapSources: Array<[string, string, number]> = [
+    ["primeArweaveSeedBitstring", opts.primeArweaveSeedBitstring, MASTER_SEED_BIT_LENGTH],
+    ["standardApolloBitstring", opts.standardApolloBitstring, STANDARD_APOLLO_BIT_LENGTH],
+  ];
+  for (const [name, value, width] of wrapSources) {
+    if (value.length !== width || !/^[01]+$/.test(value)) {
+      throw new Error(
+        `backupCodexToLibrary: "${name}" must be exactly ${width} "0"/"1" characters ` +
+          `(this wrap source's own canonical bitstring width), got length ${value.length}. ` +
+          "It is REFUSED rather than padded, truncated, or coerced: the wrapped DEKs can " +
+          "only ever be unwrapped again by reproducing this exact value, and an Arweave " +
+          "upload can never be re-tagged or repaired. The value itself is deliberately " +
+          "not echoed here — it is private key material.",
+      );
+    }
+  }
+}
+
+/**
+ * Thrown by {@link backupCodexToLibrary} when the PRE-POST round-trip
+ * self-check fails: the envelope it just built — the exact tags and the exact
+ * opaque blob it was about to post — did NOT restore back to the pre-envelope
+ * plaintext export through {@link restoreCodexFromBackupEnvelope}, for the
+ * named `source`.
+ *
+ * Nothing has been uploaded when this throws. That is the entire point: an
+ * Arweave upload can never be edited, re-tagged, or deleted, so the two
+ * outcomes are not symmetric — a refusal costs one more button press, while a
+ * posted-but-unopenable backup is a permanently lost backup (and a backup the
+ * user believes they HAVE). `source` says which wrap source could not open
+ * it; `cause` carries the underlying restore failure when there was one (a
+ * failed unwrap, an AES-GCM auth-tag mismatch), and is absent when the
+ * restore completed but returned the WRONG content.
+ */
+export class BackupEnvelopeSelfCheckError extends Error {
+  constructor(
+    public readonly source: BackupUnlockSource,
+    detail: string,
+    options?: { cause?: unknown },
+  ) {
+    super(
+      `backupCodexToLibrary: the pre-post round-trip self-check FAILED for the "${source}" ` +
+        `wrap source — ${detail} Nothing was posted: this backup is refused rather than ` +
+        "written to Arweave, because a permanent upload can never be re-tagged, repaired, " +
+        "or deleted, and a blob that does not restore here would never restore anywhere.",
+      options,
+    );
+    this.name = "BackupEnvelopeSelfCheckError";
+  }
+}
+
+/**
+ * Runs the REAL restore — {@link restoreCodexFromBackupEnvelope}, the same
+ * function a restorer will run years from now, not a re-implementation of it
+ * — against the exact `tags` and `opaqueBlob` {@link backupCodexToLibrary} is
+ * about to post, for ONE wrap source, and throws {@link
+ * BackupEnvelopeSelfCheckError} unless it hands back `expectedJson`
+ * (`reencryptBackupSecretFields`'s fully-plaintext export) EXACTLY.
+ *
+ * Why a full restore rather than more validation: validation can only reject
+ * the failure modes somebody thought of. This rejects every failure mode
+ * there is, enumerated or not — a wrap keyed under the wrong spelling, a seam
+ * that silently returns something unopenable, a DEK that unwraps to a
+ * different well-formed key, a tag value mangled on the way out, a future
+ * refactor that swaps two spellings — because the only thing it accepts is
+ * the actual plaintext coming back out.
+ *
+ * Cost: pure local crypto, zero network. Per DEFAULT-routed source, exactly
+ * two seam decrypts (the IDEK and EDEK unwraps — one PBKDF2-SHA512/600k V2
+ * derivation each, ~200ms measured in Node) plus AES-GCM decrypts of the blob
+ * and each secret field (microseconds). A PIN-routed source additionally
+ * re-derives its RSA-4096 keypair FROM THE PIN (~13.4s, since the primitive
+ * force-generates index 0 alongside the requested position) — deliberately
+ * not short-circuited by handing the already-derived primes in: "this PIN
+ * re-derives the keypair that opens this blob" is precisely the property a
+ * PIN'd backup stakes everything on, and it is unverifiable any other way.
+ * The PIN path is strictly opt-in and already pays that cost once at wrap
+ * time.
+ */
+async function verifySourceRestoresOrRefuse(args: {
+  tags: readonly Tag[];
+  opaqueBlob: string;
+  expectedJson: string;
+  source: BackupUnlockSource;
+  bitstring: string;
+  pin: string | undefined;
+  pinKeygenWorkerFactory: (() => Worker) | undefined;
+  cryptoSeam: CryptoSeam;
+}): Promise<void> {
+  const { tags, opaqueBlob, expectedJson, source, bitstring, pin, pinKeygenWorkerFactory, cryptoSeam } =
+    args;
+
+  let restored: string;
+  try {
+    restored = await restoreCodexFromBackupEnvelope({
+      tags,
+      opaqueBlob,
+      source,
+      bitstring,
+      pin,
+      pinKeygenWorkerFactory,
+      cryptoSeam,
+    });
+  } catch (cause) {
+    throw new BackupEnvelopeSelfCheckError(
+      source,
+      "restoring the envelope that was about to be posted threw, so no restorer could ever " +
+        "open it either.",
+      { cause },
+    );
+  }
+
+  if (restored !== expectedJson) {
+    throw new BackupEnvelopeSelfCheckError(
+      source,
+      "the envelope restored WITHOUT error but did not reproduce this codex's own export — " +
+        "every unwrap/decrypt step reported success while the recovered content was wrong " +
+        "(the restored length was " +
+        `${restored.length} against the expected ${expectedJson.length}).`,
+    );
   }
 }
 
@@ -1335,8 +1568,34 @@ function requireEnvelopeInputs(opts: BackupCodexToLibraryOptions): void {
  *      Default).
  *   5. The opaque EDEK-encrypted blob (NOT the plaintext-shaped export) is
  *      posted as `uploadCodexBackup`'s payload, with the 4 wrapped-key tags
- *      plus `Codex-Backup-Encryption-Version` (a version axis independent of
- *      the per-file `Codex-Encryption-Version`) attached via `appMetadata`.
+ *      and the real codex-shape version attached via `appMetadata`.
+ *      `Codex-Encrypted: "true"` and `Codex-Backup-Encryption-Version` (a
+ *      version axis independent of the per-file `Codex-Encryption-Version`)
+ *      are NOT passed from here: `uploadCodexBackup` hardcodes both, exactly
+ *      as it hardcodes the category, so a backup can never claim its
+ *      ciphertext is plaintext and can never be posted without its procedure
+ *      version stamped (`ARWEAVE_TAG_SCHEMA.md` §2/§4).
+ *   6. BEFORE that post, the finished envelope is RESTORED — the real
+ *      {@link restoreCodexFromBackupEnvelope}, over exactly those tags and
+ *      exactly that blob, once per wrap source — and the backup is REFUSED
+ *      ({@link BackupEnvelopeSelfCheckError}, nothing uploaded) unless both
+ *      sources hand back this codex's own plaintext export. Arweave cannot
+ *      be re-tagged, repaired, or deleted, so a blob that does not restore
+ *      here would never restore anywhere; a refusal costs one button press.
+ *      See {@link verifySourceRestoresOrRefuse} for the cost and for why
+ *      this covers failure modes no input validation can.
+ *   7. Only then is the fee cap resolved — against the posted blob's own
+ *      byte length when `opts.maxRewardWinston` is a quote callback (see
+ *      {@link BackupFeeCapQuote}), since the caller cannot know that size.
+ *
+ * MEMORY NOTE (step 2a): the fully-plaintext export is held in a local for
+ * the duration of this call, where previously each field's plaintext existed
+ * only inside one callback. It is never logged, returned, persisted, or
+ * posted, and this function already holds the codex password, both source
+ * bitstrings, and both DEKs in the same scope for the same duration — so the
+ * marginal exposure is a heap-resident copy for ~1-2s, deliberately accepted
+ * to make step 6's comparison an exact string equality against the very
+ * value a restorer will reconstruct (anything weaker would check less).
  *
  * `opts.codexPassword`/`opts.primeArweaveSeedBitstring`/
  * `opts.standardApolloBitstring`/`opts.cryptoSeam` are all REQUIRED
@@ -1407,10 +1666,26 @@ export async function backupCodexToLibrary(
   const idek = await generateDek();
   const edek = await generateDek();
 
-  // Step 2: decrypt every secret field under the current codex password,
-  // re-encrypt each under the IDEK.
-  const idekReencryptedJson = await reencryptBackupSecretFields(exportJson, {
+  // Step 2a: decrypt every secret field under the current codex password,
+  // producing the FULLY PLAINTEXT export. Held only in memory, never posted
+  // and never returned — its one job is to be the exact value step 6's
+  // self-check demands back out of the finished envelope (it is, byte for
+  // byte, what `restoreCodexFromBackupEnvelope` reconstructs: the same
+  // `reencryptBackupSecretFields` walk, the same serialization). Splitting
+  // the old single pass in two costs NOTHING extra: the codex password is
+  // still used for exactly one decrypt per secret field (the expensive
+  // operation — a PBKDF2-SHA512/600k V2 derivation each), and step 2b below
+  // re-encrypts from this plaintext instead of from a second decrypt.
+  const plaintextExportJson = await reencryptBackupSecretFields(exportJson, {
     decryptField: async (ciphertext) => cryptoSeam.decrypt(ciphertext, codexPassword),
+    encryptField: async (plaintext) => plaintext,
+  });
+
+  // Step 2b: re-encrypt every secret field under the IDEK — the export now
+  // needs nothing but the IDEK to read its fields, never the codex password
+  // again. Plain AES-GCM per field (no seam, no derivation).
+  const idekReencryptedJson = await reencryptBackupSecretFields(plaintextExportJson, {
+    decryptField: async (ciphertext) => ciphertext,
     encryptField: (plaintext) => encryptToIvPrefixedBase64(idek, plaintext),
   });
 
@@ -1452,20 +1727,65 @@ export async function backupCodexToLibrary(
     }),
   ]);
 
-  // Step 5: post the OPAQUE blob (never the plaintext-shaped export) with
-  // the 4 wrapped-key tags (2 per source, Pin-or-Default) + the fresh
-  // envelope-version axis + the real codex-shape version — all via the
-  // appMetadata passthrough.
+  // Step 5: assemble this layer's own tags for the upload — the 4
+  // wrapped-key tags (2 per source, Pin-or-Default) plus the real
+  // codex-shape version, via the appMetadata passthrough.
+  // `Codex-Backup-Encryption-Version` is deliberately ABSENT from this list:
+  // it is now STRUCTURAL, emitted by `uploadCodexBackup` itself alongside
+  // `Codex-Encrypted: "true"` (arweave-core hardcodes both, exactly as it
+  // already hardcodes the category, and reserves the tag name against
+  // metadata). Keeping a copy here would post the procedure stamp TWICE on a
+  // permanent upload — or, now that the name is reserved, be refused
+  // outright. The wrapped-key tags and `Codex-Form-Version` stay: those are
+  // genuinely this layer's own knowledge (arweave-core owns their names, not
+  // their values, and must stay free of any `codex-*` dependency).
   const appMetadata: Tag[] = [
     ...masterSeedTags,
     ...standardApolloTags,
-    { name: TAG_CODEX_BACKUP_ENCRYPTION_VERSION, value: CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT },
     { name: TAG_CODEX_FORM_VERSION, value: CODEX_PACKAGE_VERSION_OUTPUT },
   ];
 
+  // Step 6: PROVE the envelope is openable BEFORE anything permanent
+  // happens — run the real restore over these exact tags and this exact
+  // blob, once per wrap source, and refuse to post unless BOTH hand back
+  // this codex's own plaintext export (see `verifySourceRestoresOrRefuse`).
+  // Both sources, never just one: either source alone is supposed to be
+  // sufficient to restore, so a silently-broken second source would quietly
+  // halve this backup's redundancy.
+  for (const source of ["masterSeed", "standardApollo"] as const) {
+    await verifySourceRestoresOrRefuse({
+      tags: appMetadata,
+      opaqueBlob,
+      expectedJson: plaintextExportJson,
+      source,
+      bitstring: source === "masterSeed" ? primeArweaveSeedBitstring : standardApolloBitstring,
+      pin: source === "masterSeed" ? masterSeedPin : standardApolloPin,
+      pinKeygenWorkerFactory,
+      cryptoSeam,
+    });
+  }
+
+  // Step 7: resolve the fee cap against the REAL payload — the blob's own
+  // UTF-8 byte length, the exact number `postArweaveData` prices (its
+  // `byteSizeOf` for a string payload is this same encode). Runs only now:
+  // a backup refused above costs no gateway round-trip, and a cap sized off
+  // anything but these bytes is a cap for a different transaction.
+  const resolvedMaxRewardWinston =
+    typeof maxRewardWinston === "function"
+      ? await maxRewardWinston(new TextEncoder().encode(opaqueBlob).byteLength)
+      : maxRewardWinston;
+  if (typeof resolvedMaxRewardWinston !== "bigint") {
+    throw new Error(
+      'backupCodexToLibrary: "maxRewardWinston" must resolve to a bigint Winston ceiling, got ' +
+        `${typeof resolvedMaxRewardWinston}. Refusing to post: arweave-core enforces the cap as ` +
+        "`reward > cap`, where a non-bigint comparand silently means NO CAP AT ALL — an " +
+        "unbounded fee paid out of the owner's wallet.",
+    );
+  }
+
   const result = await uploadCodexBackup(
     pool,
-    { jwk, exportJson: opaqueBlob, maxRewardWinston, appId, appMetadata },
+    { jwk, exportJson: opaqueBlob, maxRewardWinston: resolvedMaxRewardWinston, appId, appMetadata },
     { apiFactory },
   );
 

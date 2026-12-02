@@ -31,6 +31,10 @@
       "types": "./dist/ui/foreign-chains/index.d.ts",
       "import": "./dist/ui/foreign-chains/index.js"
     },
+    "./ui/internal": {
+      "types": "./dist/ui/internal/index.d.ts",
+      "import": "./dist/ui/internal/index.js"
+    },
     "./types": {
       "types": "./dist/types/index.d.ts",
       "import": "./dist/types/index.js"

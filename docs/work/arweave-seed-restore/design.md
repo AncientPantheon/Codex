@@ -1,5 +1,15 @@
 # Arweave Seed Restore — Design
 
+**ABSORBED into `docs/work/permaweb-backup-pin-and-restore/` (2026-12-01).**
+This design's encryption half (`Codex-Backup-Recovery-Key`, password-under-
+Prime-Arweave-key) is fully superseded by the two-DEK envelope shipped in
+`codex-backup-envelope-encryption` — never build that half. The **findability
+and restore-UI flow is still correct** and carries forward verbatim: seed
+words → scalar → Prime Arweave address → chain query → list newest-first with
+the newest pre-selected (not silently auto-proceeded) → explicit confirm →
+decrypt → mandatory new-password prompt before persisting. Kept here for
+history; do not plan further work against this file.
+
 **Split into two sub-topics at planning time** (this topic's own scope
 exceeded a single plan — same escalation the `arweave-upload-library`
 project's Topic 1 hit): `codex-recovery-backup-tagging` (the backend

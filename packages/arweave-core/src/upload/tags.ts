@@ -331,6 +331,12 @@ const RESERVED_NAMES: ReadonlySet<string> = new Set([
   TAG_CODEX_ENCRYPTED,
   TAG_CODEX_ENCRYPTOR,
   TAG_CODEX_ENCRYPTION_VERSION,
+  // The codex-backup envelope's procedure stamp is STRUCTURAL (emitted from
+  // the `backupEncryptionVersion` field, hardcoded by `uploadCodexBackup`),
+  // so it is reserved like every other tag this builder owns: a metadata
+  // entry must not be able to duplicate it (two conflicting procedure
+  // versions on one permanent upload) or forge it onto a non-backup item.
+  TAG_CODEX_BACKUP_ENCRYPTION_VERSION,
 ]);
 
 /** UTF-8 byte length. `TextEncoder` is runtime-global in Node >=18 and browsers;
@@ -401,6 +407,26 @@ export interface BuildUploadTagsParams {
    *  exists to close. Always pass {@link CODEX_ENCRYPTION_VERSION_CURRENT}, never a
    *  free-form caller value. */
   encryptionVersion?: string;
+  /** Optional Codex-Backup-Encryption-Version — the codex-backup dual-key
+   *  ENVELOPE procedure's version (`ARWEAVE_TAG_SCHEMA.md` §4), the SECOND
+   *  and mutually exclusive alternative to `encryptionVersion`'s §3 per-file
+   *  procedure. Present if and only if `encrypted === true`, exactly like
+   *  `encryptionVersion` — but, unlike it, carries NO `encryptorAddress`:
+   *  a backup envelope is unlocked by the codex's own seed/identity material,
+   *  not by an encrypting Ouronet ACCOUNT, and naming an account that did not
+   *  encrypt it would be false on a permanent record (and would permanently
+   *  implicate that account in `checkAccountEncryptedArweaveUploads`'s own
+   *  `Codex-Encryptor` chain query).
+   *
+   *  `encrypted === true` requires EXACTLY ONE procedure stamp: either the
+   *  `encryptorAddress` + `encryptionVersion` pair, or this field. Supplying
+   *  both is refused — one upload's bytes were produced by ONE procedure, and
+   *  a reader of permanent data must never have to choose between two
+   *  contradictory answers. Always pass
+   *  {@link CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT}, never a free-form
+   *  value; `uploadCodexBackup` hardcodes it so no caller can state it at
+   *  all. */
+  backupEncryptionVersion?: string;
   /** Optional app metadata tags, appended after the required + schema tags in this
    *  order. */
   appMetadata?: readonly Tag[];
@@ -427,6 +453,7 @@ export function buildUploadTags(params: BuildUploadTagsParams): Tag[] {
     encrypted,
     encryptorAddress,
     encryptionVersion,
+    backupEncryptionVersion,
     appMetadata,
   } = params;
 
@@ -537,7 +564,43 @@ export function buildUploadTags(params: BuildUploadTagsParams): Tag[] {
       "encryptorAddress, when provided, requires encrypted === true.",
     );
   }
-  if (encrypted === true && encryptorAddress === undefined) {
+  // The backup-envelope procedure stamp is the OTHER way to satisfy
+  // `encrypted === true` — see `backupEncryptionVersion`'s own doc comment.
+  // Validated BEFORE the §3 pair's own requirements so the pair is only
+  // demanded when it is genuinely the procedure in play.
+  if (backupEncryptionVersion !== undefined && encrypted !== true) {
+    throw new InvalidUploadParamsError(
+      "backupEncryptionVersion",
+      "requires-encrypted-true",
+      "backupEncryptionVersion, when provided, requires encrypted === true.",
+    );
+  }
+  if (backupEncryptionVersion !== undefined && !isNonEmptyString(backupEncryptionVersion)) {
+    throw new InvalidUploadParamsError(
+      "backupEncryptionVersion",
+      "empty-or-non-string",
+      "backupEncryptionVersion, when provided, must be a non-empty string.",
+    );
+  }
+  if (backupEncryptionVersion !== undefined && encryptorAddress !== undefined) {
+    throw new InvalidUploadParamsError(
+      "backupEncryptionVersion",
+      "mutually-exclusive-encryptor",
+      "backupEncryptionVersion and encryptorAddress are mutually exclusive: a codex-backup " +
+        "envelope has no encrypting account, and one upload's bytes were produced by exactly " +
+        "one procedure.",
+    );
+  }
+  if (backupEncryptionVersion !== undefined && encryptionVersion !== undefined) {
+    throw new InvalidUploadParamsError(
+      "backupEncryptionVersion",
+      "mutually-exclusive-encryption-version",
+      "backupEncryptionVersion and encryptionVersion are mutually exclusive: they version two " +
+        "genuinely different encryption procedures, and a reader of permanent data must never " +
+        "have to choose between two stamped answers.",
+    );
+  }
+  if (encrypted === true && encryptorAddress === undefined && backupEncryptionVersion === undefined) {
     throw new InvalidUploadParamsError(
       "encryptorAddress",
       "required-when-encrypted",
@@ -572,7 +635,11 @@ export function buildUploadTags(params: BuildUploadTagsParams): Tag[] {
       "encryptionVersion, when provided, requires encrypted === true.",
     );
   }
-  if (encrypted === true && encryptionVersion === undefined) {
+  if (
+    encrypted === true &&
+    encryptionVersion === undefined &&
+    backupEncryptionVersion === undefined
+  ) {
     throw new InvalidUploadParamsError(
       "encryptionVersion",
       "required-when-encrypted",
@@ -617,9 +684,19 @@ export function buildUploadTags(params: BuildUploadTagsParams): Tag[] {
   if (encrypted !== undefined) {
     optionalTags.push({ name: TAG_CODEX_ENCRYPTED, value: encrypted ? "true" : "false" });
   }
-  if (encrypted === true) {
+  if (encrypted === true && backupEncryptionVersion === undefined) {
     optionalTags.push({ name: TAG_CODEX_ENCRYPTOR, value: encryptorAddress as string });
     optionalTags.push({ name: TAG_CODEX_ENCRYPTION_VERSION, value: encryptionVersion as string });
+  }
+  // The §4 backup-envelope procedure stamp takes the §3 pair's slot (never
+  // both — the validation above refuses that), so a codex-backup upload
+  // reads: ciphertext bytes (`Codex-Encrypted: "true"`), produced by THIS
+  // procedure version, with no encrypting account to name.
+  if (backupEncryptionVersion !== undefined) {
+    optionalTags.push({
+      name: TAG_CODEX_BACKUP_ENCRYPTION_VERSION,
+      value: backupEncryptionVersion,
+    });
   }
 
   const tags: Tag[] = [

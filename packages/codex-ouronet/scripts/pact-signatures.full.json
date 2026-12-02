@@ -612,9 +612,23 @@
 "AQP-BOOT.CC_Step14_OpenCustodiansAgency": [
 "patron",
 "agency-name",
+"fvt-id",
+"pool-id",
+"triplet-model-id",
 "custodians-dpsf-id",
 "stake-nonces",
 "fee-per-mille"
+],
+"AQP-BOOT.CC_Step20_SplitVestaEmission": [
+"patron",
+"executor",
+"unity-vault-id",
+"vesta-maker-id",
+"stoicism-vault-id",
+"ouro-lp-farm-id",
+"silver-lp-farm-id",
+"vesta-id",
+"amount"
 ],
 "AQP-BOOT.C_IssueGenericEarningVault": [
 "patron",
@@ -669,6 +683,61 @@
 "custodians-dpsf-id",
 "ouro-id",
 "multiplet-family-id"
+],
+"AQP-BOOT.C_Step13a_ConfigureDsaOracleGlobals": [
+"patron",
+"executor",
+"external-oracle-on",
+"oracle-validity-seconds"
+],
+"AQP-BOOT.C_Step13b_SetCustodiansOracleAuth": [
+"patron",
+"executor",
+"fvt-id",
+"oracle-guard"
+],
+"AQP-BOOT.C_Step14b_WriteCustodiansOracle": [
+"patron",
+"fvt-id",
+"triplet-id",
+"nodes",
+"uptime"
+],
+"AQP-BOOT.C_Step15_CreateVestaPoolAndScores": [
+"patron",
+"owner-konto",
+"vesta-id",
+"vesta-boost-class-id"
+],
+"AQP-BOOT.C_Step16_CreateVestaVaults": [
+"patron",
+"owner-konto",
+"unified-mining-score-id",
+"vesta-power-score-id",
+"vesta-id",
+"wstoa-id"
+],
+"AQP-BOOT.C_Step17_CreateUnityVault": [
+"patron",
+"owner-konto",
+"unity-dptf-id",
+"unity-boost-class-id",
+"vesta-id"
+],
+"AQP-BOOT.C_Step18_CreateSilverStoaLpFarm": [
+"patron",
+"owner-konto",
+"sstoa-lp-id",
+"lp-denominator-id",
+"stoa-boost-class-id",
+"vesta-id"
+],
+"AQP-BOOT.C_Step19_AddLegacyVestaLanes": [
+"patron",
+"ouro-lp-farm-id",
+"stoicism-vault-id",
+"vesta-id",
+"unity-dptf-id"
 ],
 "AQP-BOOT.C_Step1_CreateBunnySet": [
 "patron",
@@ -771,12 +840,19 @@
 "fvt-id",
 "reward-dptf-id"
 ],
+"AQP-DSA.C_CloseAgency": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
 "AQP-DSA.C_DefineDelegationVault": [
 "patron",
 "executor",
 "fvt-id",
 "model-id",
-"unit-score"
+"unit-score",
+"multiplet-family-id"
 ],
 "AQP-DSA.C_FuelRoyalty": [
 "patron",
@@ -796,6 +872,14 @@
 "patron",
 "fvt-id",
 "score-entity-id"
+],
+"AQP-DSA.C_ReopenAgency": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id",
+"fee-per-mille",
+"display-name"
 ],
 "AQP-DSA.C_SetAgencyFee": [
 "patron",
@@ -845,6 +929,10 @@
 "fvt-id",
 "score-entity-id"
 ],
+"AQP-DSA.UCk_OperatorAgency": [
+"fvt-id",
+"operator-konto"
+],
 "AQP-DSA.UDC_DSA|Agency": [
 "operator-konto",
 "fee-per-mille",
@@ -852,6 +940,12 @@
 "uptime",
 "fvt-id",
 "score-entity-id"
+],
+"AQP-DSA.UDC_DSA|OperatorAgency": [
+"score-entity-id",
+"pool-id",
+"fvt-id",
+"operator-konto"
 ],
 "AQP-DSA.UDC_DSA|OracleAuth": [
 "oracle-guard",
@@ -863,6 +957,10 @@
 "active",
 "fvt-id"
 ],
+"AQP-DSA.UEV_AgencyMatchesTemplate": [
+"fvt-id",
+"score-entity-id"
+],
 "AQP-DSA.UEV_OpenGate": [
 "fvt-id",
 "score-entity-id"
@@ -873,6 +971,13 @@
 "AQP-DSA.URC_CaptureUnits": [
 "fvt-id",
 "score-entity-id"
+],
+"AQP-DSA.URC_DsaOpenGate": [
+"fvt-id"
+],
+"AQP-DSA.URC_DsaOperatorHasAgency": [
+"fvt-id",
+"operator-konto"
 ],
 "AQP-DSA.URC_DsaTemplateActive": [
 "fvt-id"
@@ -932,7 +1037,22 @@
 "fvt-id",
 "reward-dptf-id"
 ],
+"AQP-DSA.URH_DSA|AgenciesOfOperator": [
+"operator-konto"
+],
+"AQP-DSA.URH_DSA|AgenciesOfVault": [
+"fvt-id"
+],
+"AQP-DSA.URH_DSA|AllVaultIds": [],
 "AQP-DSA.UR_DSA-AGN|Agency": [
+"fvt-id",
+"score-entity-id"
+],
+"AQP-DSA.UR_DSA-AGN|Closed": [
+"fvt-id",
+"score-entity-id"
+],
+"AQP-DSA.UR_DSA-AGN|DisplayName": [
 "fvt-id",
 "score-entity-id"
 ],
@@ -951,6 +1071,14 @@
 "AQP-DSA.UR_DSA-AGN|Uptime": [
 "fvt-id",
 "score-entity-id"
+],
+"AQP-DSA.UR_DSA-OPA|PoolId": [
+"fvt-id",
+"operator-konto"
+],
+"AQP-DSA.UR_DSA-OPA|ScoreEntityId": [
+"fvt-id",
+"operator-konto"
 ],
 "AQP-DSA.UR_DSA-ORA|Guard": [
 "fvt-id"
@@ -972,6 +1100,11 @@
 "score-entity-id",
 "row"
 ],
+"AQP-DSA.WI_OperatorAgency": [
+"fvt-id",
+"operator-konto",
+"row"
+],
 "AQP-DSA.WI_OracleAuth": [
 "fvt-id",
 "row"
@@ -979,6 +1112,16 @@
 "AQP-DSA.WI_Template": [
 "fvt-id",
 "row"
+],
+"AQP-DSA.WU_Agency-Closed": [
+"fvt-id",
+"score-entity-id",
+"closed"
+],
+"AQP-DSA.WU_Agency-DisplayName": [
+"fvt-id",
+"score-entity-id",
+"display-name"
 ],
 "AQP-DSA.WU_Agency-Fee": [
 "fvt-id",
@@ -996,6 +1139,127 @@
 "score-entity-id",
 "oracle-ts"
 ],
+"AQP-EVCT.CAP_EvctFvtOwner": [
+"fvt-id"
+],
+"AQP-EVCT.CC_EvictSingleReward": [
+"patron",
+"evictor",
+"fvt-id",
+"beneficiary",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-EVCT.CC_FullEvictRewards": [
+"patron",
+"evictor",
+"fvt-id"
+],
+"AQP-EVCT.CCp_EvictMultiRewards": [
+"patron",
+"evictor",
+"fvt-id",
+"beneficiaries",
+"score-entity-types",
+"score-entity-ids",
+"reward-dptf-ids"
+],
+"AQP-EVCT.GOV|Demiurgoi": [],
+"AQP-EVCT.P|A_Add": [
+"policy-name",
+"policy-guard"
+],
+"AQP-EVCT.P|A_AddIMP": [
+"policy-guard"
+],
+"AQP-EVCT.P|A_Define": [],
+"AQP-EVCT.P|A_RemoveIMP": [
+"policy-guard"
+],
+"AQP-EVCT.P|A_SetIMP": [
+"policy-guards"
+],
+"AQP-EVCT.P|Info": [],
+"AQP-EVCT.P|UEV_IMC": [],
+"AQP-EVCT.P|UR": [
+"policy-name"
+],
+"AQP-EVCT.P|UR_IMP": [],
+"AQP-EVCT.UC_CeilDiv": [
+"numerator",
+"denominator"
+],
+"AQP-EVCT.UC_EmptyOc": [],
+"AQP-EVCT.UC_EvictBulkArrays": [
+"paid"
+],
+"AQP-EVCT.UC_EvictLaneAmounts": [
+"lane",
+"paid"
+],
+"AQP-EVCT.UC_EvictLaneReceivers": [
+"lane",
+"paid"
+],
+"AQP-EVCT.UC_EvictLegsFromParallelArrays": [
+"beneficiaries",
+"score-entity-types",
+"score-entity-ids",
+"reward-dptf-ids"
+],
+"AQP-EVCT.UEV_EvictSliceShape": [
+"beneficiaries",
+"score-entity-types",
+"score-entity-ids",
+"reward-dptf-ids"
+],
+"AQP-EVCT.URCi_EvictMultiRewards": [
+"patron",
+"fvt-id",
+"beneficiaries",
+"score-entity-types",
+"score-entity-ids",
+"reward-dptf-ids"
+],
+"AQP-EVCT.URCi_EvictSingleReward": [
+"patron",
+"fvt-id",
+"beneficiary",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-EVCT.URCi_FullEvictRewards": [
+"patron",
+"fvt-id"
+],
+"AQP-EVCT.URHC_BuildEvictPlans": [
+"fvt-id"
+],
+"AQP-EVCT.URHC_BuildEvictSlicePlan": [
+"fvt-id",
+"slice-count"
+],
+"AQP-EVCT.URHC_EvictLegCount": [
+"fvt-id"
+],
+"AQP-EVCT.URH_EvictInventory": [
+"fvt-id"
+],
+"AQP-EVCT.XI_EvictLegs": [
+"patron",
+"evictor",
+"fvt-id",
+"legs"
+],
+"AQP-EVCT.XI_EvictPlainLegsBulked": [
+"patron",
+"evictor",
+"fvt-id",
+"legs"
+],
+"AQP-FVT.AA_MigrateStreamEligible": [],
 "AQP-FVT.CC_ClearPoolSweep": [
 "patron",
 "pool-id"
@@ -1041,6 +1305,16 @@
 "amount",
 "duration"
 ],
+"AQP-FVT.CC_LatchFarmTemplate": [
+"patron",
+"executor",
+"fvt-id"
+],
+"AQP-FVT.CC_LatchStreamEligible": [
+"patron",
+"executor",
+"fvt-id"
+],
 "AQP-FVT.CC_OrtoFungibleStakeFlow": [
 "patron",
 "executor",
@@ -1078,6 +1352,10 @@
 "amount",
 "current-beneficiary",
 "new-beneficiary"
+],
+"AQP-FVT.CC_RecomputeMemberCounts": [
+"patron",
+"fvt-id"
 ],
 "AQP-FVT.CC_SweepBegin": [
 "patron",
@@ -1159,6 +1437,17 @@
 "score-entity-type",
 "score-entity-id"
 ],
+"AQP-FVT.C_AdmitScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
+"AQP-FVT.C_ClearFarmTemplate": [
+"patron",
+"executor",
+"fvt-id"
+],
 "AQP-FVT.C_Control": [
 "patron",
 "executor",
@@ -1182,6 +1471,19 @@
 "ats-0-1-id",
 "ats-1-2-id"
 ],
+"AQP-FVT.C_RegisterScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
+"AQP-FVT.C_RejectScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
 "AQP-FVT.C_RotateOwnership": [
 "patron",
 "executor",
@@ -1193,6 +1495,13 @@
 "executor",
 "fvt-id",
 "common-denominator"
+],
+"AQP-FVT.C_SetMinInjectAmount": [
+"patron",
+"executor",
+"fvt-id",
+"reward-dptf-id",
+"min-inject-amount"
 ],
 "AQP-FVT.C_SetMosaic": [
 "patron",
@@ -1230,6 +1539,12 @@
 "score-entity-type",
 "score-entity-id",
 "enabled"
+],
+"AQP-FVT.C_WithdrawScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
 ],
 "AQP-FVT.GOV|Demiurgoi": [],
 "AQP-FVT.P|A_Add": [
@@ -1295,8 +1610,11 @@
 "total-boosted-score",
 "total-deb-score",
 "total-nzs-count",
+"earning-leg-count",
 "enabled-reward-count",
 "member-link-count",
+"dsa-family-id",
+"dsa-unit-score",
 "fvt-id"
 ],
 "AQP-FVT.UDC_FVT|Schema": [
@@ -1304,6 +1622,7 @@
 "can-change-owner",
 "common-denominator",
 "oracle-on",
+"stream-eligible",
 "fvt-id"
 ],
 "AQP-FVT.UEV_AddScoreEntityContext": [
@@ -1313,17 +1632,39 @@
 "swpair",
 "ghost-weight"
 ],
+"AQP-FVT.UEV_AddScoreEntityContextFor": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"swpair",
+"ghost-weight",
+"claimant"
+],
 "AQP-FVT.UEV_AddScoreEntityScoreContext": [
 "fvt-id",
 "score-id",
 "swpair",
 "ghost-weight"
 ],
+"AQP-FVT.UEV_AddScoreEntityScoreContextFor": [
+"fvt-id",
+"score-id",
+"swpair",
+"ghost-weight",
+"claimant"
+],
 "AQP-FVT.UEV_AddScoreEntityTripletContext": [
 "fvt-id",
 "triplet-id",
 "swpair",
 "ghost-weight"
+],
+"AQP-FVT.UEV_AddScoreEntityTripletContextFor": [
+"fvt-id",
+"triplet-id",
+"swpair",
+"ghost-weight",
+"claimant"
 ],
 "AQP-FVT.UEV_CollectContext": [
 "patron",
@@ -1332,12 +1673,21 @@
 "score-entity-id",
 "reward-dptf-id"
 ],
+"AQP-FVT.UEV_DriftLockedScoreEntity": [
+"score-entity-type",
+"score-entity-id"
+],
 "AQP-FVT.UEV_ExecutorIzFvtOwner": [
 "executor",
 "fvt-id"
 ],
 "AQP-FVT.UEV_FVT|PoolReleasable": [
 "pool-id"
+],
+"AQP-FVT.UEV_FarmMembershipOk": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
 ],
 "AQP-FVT.UEV_InjectContext": [
 "patron",
@@ -1360,6 +1710,11 @@
 "fvt-id",
 "mosaic"
 ],
+"AQP-FVT.UEV_StreamEligibleMemberOk": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
 "AQP-FVT.UEV_StreamParams": [
 "reward-dptf-id",
 "amount",
@@ -1371,6 +1726,15 @@
 "fvt-id",
 "score-entity-type",
 "score-entity-id",
+"reward-dptf-id"
+],
+"AQP-FVT.URC_CollectPoolId": [
+"score-entity-type",
+"score-entity-id"
+],
+"AQP-FVT.URC_EvictLegIsLadder": [
+"fvt-id",
+"score-entity-type",
 "reward-dptf-id"
 ],
 "AQP-FVT.URC_FvtUserStillPresent": [
@@ -1443,6 +1807,7 @@
 ],
 "AQP-FVT.URCi_CollectFull": [
 "patron",
+"collector",
 "fvt-id",
 "score-entity-type",
 "score-entity-id",
@@ -1457,6 +1822,10 @@
 "output"
 ],
 "AQP-FVT.URCi_IssueStoa": [],
+"AQP-FVT.URCi_LatchStreamEligible": [
+"fvt-id",
+"output"
+],
 "AQP-FVT.URCi_ReassignCollectableStakeBeneficiary": [
 "pool-id",
 "owner",
@@ -1516,6 +1885,11 @@
 "score-entity-id",
 "dptf-id"
 ],
+"AQP-FVT.UR_FVT-MV|DormantClaimCount": [
+"fvt-id",
+"score-entity-id",
+"dptf-id"
+],
 "AQP-FVT.UR_FVT-QS|BronzeSplit": [
 "fvt-id",
 "dptf-id"
@@ -1533,6 +1907,14 @@
 "dptf-id"
 ],
 "AQP-FVT.UR_FVT-RG|CurrentRps": [
+"fvt-id",
+"dptf-id"
+],
+"AQP-FVT.UR_FVT-RG|DormantClaimCount": [
+"fvt-id",
+"dptf-id"
+],
+"AQP-FVT.UR_FVT-RG|MinInjectAmount": [
 "fvt-id",
 "dptf-id"
 ],
@@ -1598,6 +1980,10 @@
 "fvt-id",
 "score-entity-id"
 ],
+"AQP-FVT.UR_FVT-SEL|EarningUserCount": [
+"fvt-id",
+"score-entity-id"
+],
 "AQP-FVT.UR_FVT-SEL|Enabled": [
 "fvt-id",
 "score-entity-id"
@@ -1635,6 +2021,9 @@
 "AQP-FVT.UR_FVT|CommonDenominator": [
 "fvt-id"
 ],
+"AQP-FVT.UR_FVT|EarningLegCount": [
+"fvt-id"
+],
 "AQP-FVT.UR_FVT|EnabledRewardCount": [
 "fvt-id"
 ],
@@ -1660,6 +2049,9 @@
 "fvt-id"
 ],
 "AQP-FVT.UR_FVT|SplitMode": [
+"fvt-id"
+],
+"AQP-FVT.UR_FVT|StreamEligible": [
 "fvt-id"
 ],
 "AQP-FVT.UR_FVT|SweepActive": [
@@ -1705,12 +2097,48 @@
 "fvt-id",
 "oracle-on"
 ],
+"AQP-FVT.WU_Fvt|StreamEligible": [
+"fvt-id"
+],
 "AQP-FVT.XB_FvtInject": [
 "patron",
 "executor",
 "fvt-id",
 "reward-dptf-id",
 "amount"
+],
+"AQP-FVT.XE_EvictBulkPay": [
+"patron",
+"evictor",
+"fvt-id",
+"executee-array",
+"id-lst",
+"transfer-amount-array"
+],
+"AQP-FVT.XE_EvictDrip": [
+"evictor",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-FVT.XE_EvictPay": [
+"patron",
+"evictor",
+"beneficiary",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-FVT.XE_EvictPayNoMove": [
+"patron",
+"evictor",
+"beneficiary",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
 ],
 "AQP-FVT.XE_RefreshCollectableStakeAnchors": [
 "beneficiary-id",
@@ -1738,6 +2166,53 @@
 "AQP-FVT.XE_SweepEnd": [
 "anchor-id"
 ],
+"AQP-FVT.XI_1|CollectPayCore": [
+"patron",
+"collector",
+"pool-id",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id",
+"move"
+],
+"AQP-FVT.XI_AdmitMember": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"swpair",
+"ghost-weight"
+],
+"AQP-FVT.XI_CollectDrip": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-FVT.XI_CollectForcedFixPenalty": [
+"patron",
+"collector",
+"fvt-id",
+"reward-dptf-id"
+],
+"AQP-FVT.XI_CollectPay": [
+"patron",
+"collector",
+"pool-id",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-FVT.XI_CollectPayNoMove": [
+"patron",
+"collector",
+"pool-id",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
 "AQP-FVT.XI_CollectableStakePhases": [
 "patron",
 "pool-id",
@@ -1763,6 +2238,9 @@
 "fvt-class",
 "owner-konto",
 "common-denominator"
+],
+"AQP-FVT.XI_LatchStreamEligible": [
+"fvt-id"
 ],
 "AQP-FVT.XI_OrtoStakePhases": [
 "patron",
@@ -1917,6 +2395,41 @@
 "fvt-id",
 "reward-dptf-id"
 ],
+"AQP-INFO.INFO_AQP-EVCT|AdminEvictMultiRewards": [
+"patron",
+"fvt-id",
+"beneficiaries"
+],
+"AQP-INFO.INFO_AQP-EVCT|AdminEvictSingleReward": [
+"patron",
+"fvt-id",
+"beneficiary",
+"reward-dptf-id"
+],
+"AQP-INFO.INFO_AQP-EVCT|AdminFullEvictRewards": [
+"patron",
+"fvt-id"
+],
+"AQP-INFO.INFO_AQP-EVCT|EvictMultiRewards": [
+"patron",
+"fvt-id",
+"beneficiaries",
+"score-entity-types",
+"score-entity-ids",
+"reward-dptf-ids"
+],
+"AQP-INFO.INFO_AQP-EVCT|EvictSingleReward": [
+"patron",
+"fvt-id",
+"beneficiary",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-INFO.INFO_AQP-EVCT|FullEvictRewards": [
+"patron",
+"fvt-id"
+],
 "AQP-INFO.INFO_AQP-FVT|AddRewardLink": [
 "patron",
 "fvt-id",
@@ -1930,12 +2443,22 @@
 "score-entity-type",
 "score-entity-id"
 ],
+"AQP-INFO.INFO_AQP-FVT|AdmitScoreEntity": [
+"patron",
+"fvt-id",
+"score-entity-id"
+],
+"AQP-INFO.INFO_AQP-FVT|ClearFarmTemplate": [
+"patron",
+"fvt-id"
+],
 "AQP-INFO.INFO_AQP-FVT|ClearPoolSweep": [
 "patron",
 "pool-id"
 ],
 "AQP-INFO.INFO_AQP-FVT|Collect": [
 "patron",
+"collector",
 "fvt-id",
 "score-entity-type",
 "score-entity-id",
@@ -1999,6 +2522,31 @@
 "ats-0-1-id",
 "ats-1-2-id"
 ],
+"AQP-INFO.INFO_AQP-FVT|LatchFarmTemplate": [
+"patron",
+"fvt-id"
+],
+"AQP-INFO.INFO_AQP-FVT|LatchStreamEligible": [
+"patron",
+"fvt-id"
+],
+"AQP-INFO.INFO_AQP-FVT|RecomputeMemberCounts": [
+"patron",
+"fvt-id"
+],
+"AQP-INFO.INFO_AQP-FVT|RegisterScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
+"AQP-INFO.INFO_AQP-FVT|RejectScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
 "AQP-INFO.INFO_AQP-FVT|RotateOwnership": [
 "patron",
 "fvt-id",
@@ -2008,6 +2556,12 @@
 "patron",
 "fvt-id",
 "common-denominator"
+],
+"AQP-INFO.INFO_AQP-FVT|SetMinInjectAmount": [
+"patron",
+"fvt-id",
+"reward-dptf-id",
+"min-inject-amount"
 ],
 "AQP-INFO.INFO_AQP-FVT|SetMosaic": [
 "patron",
@@ -2063,6 +2617,12 @@
 "AQP-INFO.INFO_AQP-FVT|UnstaleMyScores": [
 "patron",
 "fvt-ids"
+],
+"AQP-INFO.INFO_AQP-FVT|WithdrawScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
 ],
 "AQP-INFO.INFO_AQP-MTX|2Inject": [
 "patron",
@@ -2434,10 +2994,19 @@
 "precision",
 "mx-frozen"
 ],
+"AQP-INFO.INFO_AQP-SCR|LockScoreDrift": [
+"patron",
+"score-id"
+],
 "AQP-INFO.INFO_AQP-SCR|RotateScoreOwnership": [
 "patron",
 "score-id",
 "new-owner-konto"
+],
+"AQP-INFO.INFO_AQP-SCR|SetSingleShareWeight": [
+"patron",
+"score-id",
+"flag"
 ],
 "AQP-POOL.CAP_AqpAssetOwner": [
 "aqp-class",
@@ -2545,6 +3114,10 @@
 "policy-name"
 ],
 "AQP-POOL.P|UR_IMP": [],
+"AQP-POOL.UC_AQP|BackfillNoncePairsForBeneficiary": [
+"beneficiary-id",
+"rows"
+],
 "AQP-POOL.UC_AQP|BackfillRowsForBeneficiary": [
 "beneficiary-id",
 "rows"
@@ -2643,6 +3216,14 @@
 "beneficiary-id",
 "dptf-id"
 ],
+"AQP-POOL.UDC_AQP|DelegationSchema": [
+"aqp-class",
+"asset-id",
+"aqp-id",
+"delegation-fvt",
+"delegation-operator",
+"delegation-floor"
+],
 "AQP-POOL.UDC_AQP|NonFungibleTracker": [
 "bal",
 "pool-id",
@@ -2699,6 +3280,9 @@
 "pool-id",
 "beneficiary-id"
 ],
+"AQP-POOL.UEV_AQP|NoLiveStakeOfAsset": [
+"dpsf-id"
+],
 "AQP-POOL.UEV_AQP|ScoreDrainComplete": [
 "pool-id",
 "score-id"
@@ -2715,6 +3299,13 @@
 "pool-id",
 "score-id",
 "slot-index"
+],
+"AQP-POOL.UEV_DelegationFloorOk": [
+"pool-id",
+"owner-id",
+"collectable-id",
+"nonces",
+"nonce-amounts"
 ],
 "AQP-POOL.UEV_ExecutorIzAqpAssetOwner": [
 "executor",
@@ -2756,6 +3347,10 @@
 ],
 "AQP-POOL.URC_AQP|PoolLiquidityLegs": [
 "pool-id"
+],
+"AQP-POOL.URC_AQP|ScoreAutoFreezeOnAdd": [
+"pool-id",
+"score-id"
 ],
 "AQP-POOL.URC_AQP|ScoreBackfillSupported": [
 "pool-id",
@@ -2994,6 +3589,9 @@
 "AQP-POOL.URH_AQP|DpofStakesByOwner": [
 "owner-id"
 ],
+"AQP-POOL.URH_AQP|DpsfStakedPools": [
+"dpsf-id"
+],
 "AQP-POOL.URH_AQP|DpsfStakesByBeneficiary": [
 "beneficiary-id"
 ],
@@ -3016,6 +3614,26 @@
 "nat-rows",
 "frz-rows",
 "slp-rows"
+],
+"AQP-POOL.URH_AQP|ScoreTargetBaseForBeneficiaryLp": [
+"pool-id",
+"score-id",
+"beneficiary-id",
+"nat-rows",
+"frz-rows",
+"slp-rows"
+],
+"AQP-POOL.URH_AQP|ScoreTargetBaseForBeneficiaryNf": [
+"pool-id",
+"score-id",
+"beneficiary-id",
+"nat-rows"
+],
+"AQP-POOL.URH_AQP|ScoreTargetBaseForBeneficiarySf": [
+"pool-id",
+"score-id",
+"beneficiary-id",
+"nat-rows"
 ],
 "AQP-POOL.UR_AQP|BenDpnfActiveNonceCount": [
 "beneficiary-id",
@@ -3268,6 +3886,15 @@
 "AQP-POOL.UR_AQP|PoolAssetId": [
 "pool-id"
 ],
+"AQP-POOL.UR_AQP|PoolDelegationFloor": [
+"pool-id"
+],
+"AQP-POOL.UR_AQP|PoolDelegationFvt": [
+"pool-id"
+],
+"AQP-POOL.UR_AQP|PoolDelegationOperator": [
+"pool-id"
+],
 "AQP-POOL.UR_AQP|PoolNns": [
 "pool-id"
 ],
@@ -3343,6 +3970,10 @@
 "dptf-id",
 "row",
 "sync-count"
+],
+"AQP-POOL.WU_Pool|DelegationFloor": [
+"pool-id",
+"lock"
 ],
 "AQP-POOL.WU_Pool|Nns": [
 "pool-id",
@@ -3442,6 +4073,9 @@
 "pool-id",
 "enabled"
 ],
+"AQP-POOL.XE_ClearDelegationFloor": [
+"pool-id"
+],
 "AQP-POOL.XE_CollectableBeneficiaryRollup": [
 "pool-id",
 "owner-id",
@@ -3473,6 +4107,14 @@
 "nonce-amounts",
 "direction"
 ],
+"AQP-POOL.XE_IssueDelegationPool": [
+"operator",
+"pool-id",
+"asset-id",
+"aqp-class",
+"fvt-id",
+"lock"
+],
 "AQP-POOL.XE_OrtoFungiblePoolTracker": [
 "pool-id",
 "owner-id",
@@ -3491,6 +4133,10 @@
 "nonces",
 "nonce-amounts",
 "direction"
+],
+"AQP-POOL.XE_SetDelegationFloor": [
+"pool-id",
+"lock"
 ],
 "AQP-POOL.XE_SetSweepInProgress": [
 "pool-id",
@@ -3608,6 +4254,183 @@
 "pool-id",
 "slot-index"
 ],
+"AQP-RPSC.CT_AqpScName": [],
+"AQP-RPSC.CT_Bar": [],
+"AQP-RPSC.GOV|Demiurgoi": [],
+"AQP-RPSC.UDC_LadderPreview": [
+"mode",
+"payout",
+"token-0-id",
+"token-0-amount",
+"token-1-id",
+"token-1-amount",
+"token-2-id",
+"token-2-amount"
+],
+"AQP-RPSC.URC_CollectForcedFixIgnis": [
+"patron",
+"collector",
+"fvt-id",
+"reward-dptf-id"
+],
+"AQP-RPSC.URC_CollectLadderPreview": [
+"collector",
+"pool-id",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-RPSC.URC_CollectTransferLegIgnis": [
+"collector",
+"pool-id",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-RPSC.URC_CollectXferIgnis": [
+"id",
+"collector",
+"amount"
+],
+"AQP-RPSC.URC_HeterogeneousLaneRouteIgnis": [
+"collector",
+"fvt-id",
+"reward-dptf-id",
+"mf-id",
+"amt-b",
+"amt-s",
+"amt-g",
+"prec"
+],
+"AQP-RPSC.URCi_AddRewardLink": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_AddScoreEntity": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_AdmitScoreEntity": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_BurnRoyaltyCustody": [
+"fvt-id",
+"reward-dptf-id"
+],
+"AQP-RPSC.URCi_ClearFarmTemplate": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_Collect": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_CollectFull": [
+"patron",
+"collector",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"AQP-RPSC.URCi_CollectableStakeFlow": [
+"pool-id",
+"owner-id",
+"beneficiary-id",
+"collectable-id",
+"son",
+"nonces",
+"nonce-amounts",
+"direction"
+],
+"AQP-RPSC.URCi_Control": [
+"fvt-id"
+],
+"AQP-RPSC.URCi_FuelRoyaltyCustody": [
+"fvt-id",
+"reward-dptf-id",
+"swpair"
+],
+"AQP-RPSC.URCi_InjectFull": [
+"op-key",
+"patron",
+"fvt-id",
+"reward-dptf-id",
+"amount"
+],
+"AQP-RPSC.URCi_LatchFarmTemplate": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_OrtoFungibleStakeFlow": [
+"pool-id",
+"owner-id",
+"beneficiary-id",
+"dpof-id",
+"nonces",
+"direction"
+],
+"AQP-RPSC.URCi_RecomputeMemberCounts": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_RegisterScoreEntity": [
+"fvt-id",
+"registrant",
+"output"
+],
+"AQP-RPSC.URCi_RejectScoreEntity": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_RotateOwnership": [
+"fvt-id"
+],
+"AQP-RPSC.URCi_SetCommonDenominator": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_SetMosaic": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_SetQualitySplit": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_SetSplitMode": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_ToggleRewardLink": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_ToggleScoreEntityLink": [
+"fvt-id",
+"output"
+],
+"AQP-RPSC.URCi_TrueFungibleStakeFlow": [
+"pool-id",
+"owner-id",
+"beneficiary-id",
+"dptf-id",
+"amount",
+"direction"
+],
+"AQP-RPSC.URCi_WithdrawRoyaltyCustody": [
+"fvt-id",
+"reward-dptf-id",
+"destination"
+],
+"AQP-RPSC.URCi_WithdrawScoreEntity": [
+"fvt-id",
+"output"
+],
+"AQP-SCORE.AA_MigrateDriftLocked": [],
 "AQP-SCORE.CT_AqpScName": [],
 "AQP-SCORE.CT_Bar": [],
 "AQP-SCORE.CT_EmptyCumulator": [],
@@ -3730,11 +4553,22 @@
 "precision",
 "mx-frozen"
 ],
+"AQP-SCORE.C_LockScoreDrift": [
+"patron",
+"executor",
+"score-id"
+],
 "AQP-SCORE.C_RotateOwnership": [
 "patron",
 "executor",
 "executee",
 "score-id"
+],
+"AQP-SCORE.C_SetSingleShareWeight": [
+"patron",
+"executor",
+"score-id",
+"flag"
 ],
 "AQP-SCORE.GOV|Demiurgoi": [],
 "AQP-SCORE.P|A_Add": [
@@ -3745,6 +4579,7 @@
 "policy-guard"
 ],
 "AQP-SCORE.P|A_Define": [],
+"AQP-SCORE.P|A_DefineUnity": [],
 "AQP-SCORE.P|A_RemoveIMP": [
 "policy-guard"
 ],
@@ -3888,6 +4723,7 @@
 "v",
 "w",
 "h",
+"h2",
 "i",
 "j",
 "k",
@@ -4010,6 +4846,9 @@
 "trait-values",
 "trait-score-values"
 ],
+"AQP-SCORE.UEV_ScoreNotCritical": [
+"score-id"
+],
 "AQP-SCORE.UEV_SemiFungibleScoreDefinition": [
 "score-id",
 "dpsf-id",
@@ -4028,6 +4867,20 @@
 "lp-id",
 "lp-amount",
 "lp-denominator"
+],
+"AQP-SCORE.URC_ModelCollectableId": [
+"model-id"
+],
+"AQP-SCORE.URC_ModelEntityId": [
+"model-id",
+"agency-name"
+],
+"AQP-SCORE.URC_ModelMemberScoreIds": [
+"model-id",
+"agency-name"
+],
+"AQP-SCORE.URC_ModelScoreClass": [
+"model-id"
 ],
 "AQP-SCORE.URC_NFTraitKeysList": [
 "score-id",
@@ -4064,8 +4917,26 @@
 "cap-months",
 "from-ledger"
 ],
+"AQP-SCORE.URC_ScoreEntityAnchorId": [
+"score-entity-id"
+],
+"AQP-SCORE.URC_ScoreEntityExists": [
+"score-entity-id"
+],
+"AQP-SCORE.URC_ScoreEntityFvtLinksAllBar": [
+"score-entity-id"
+],
+"AQP-SCORE.URC_ScoreEntityMemberIds": [
+"score-entity-id"
+],
 "AQP-SCORE.URC_ScoreEntityModelExists": [
 "model-id"
+],
+"AQP-SCORE.URC_ScoreEntityType": [
+"score-entity-id"
+],
+"AQP-SCORE.URC_ScoreExists": [
+"score-id"
 ],
 "AQP-SCORE.URC_SignedBaseDeltaForDpnfStake": [
 "score-id",
@@ -4189,7 +5060,13 @@
 "silver-score-id",
 "output"
 ],
+"AQP-SCORE.URCi_LockScoreDrift": [
+"score-id"
+],
 "AQP-SCORE.URCi_RotateOwnership": [
+"score-id"
+],
+"AQP-SCORE.URCi_SetSingleShareWeight": [
 "score-id"
 ],
 "AQP-SCORE.URCx_DpnfModelOneScrDefinitionRawWeight": [
@@ -4204,6 +5081,7 @@
 "nonce-amounts"
 ],
 "AQP-SCORE.URCx_EquityShareRawWeight": [
+"single-share-unit",
 "dpsf-id",
 "nonces",
 "nonce-amounts"
@@ -4393,6 +5271,9 @@
 "AQP-SCORE.UR_SCR|ScoreDebBoost": [
 "score-id"
 ],
+"AQP-SCORE.UR_SCR|ScoreDriftLocked": [
+"score-id"
+],
 "AQP-SCORE.UR_SCR|ScoreEntityModel": [
 "model-id"
 ],
@@ -4451,6 +5332,9 @@
 "score-id"
 ],
 "AQP-SCORE.UR_SCR|ScoreVacateGeneration": [
+"score-id"
+],
+"AQP-SCORE.UR_SCR|SingleShareWeight": [
 "score-id"
 ],
 "AQP-SCORE.UR_SCR|SleepRemainingAtStake": [
@@ -4564,6 +5448,9 @@
 "AQP-SCORE.WU_Score|DebBoost": [
 "score-id"
 ],
+"AQP-SCORE.WU_Score|DriftLocked": [
+"score-id"
+],
 "AQP-SCORE.WU_Score|FvtLink": [
 "score-id",
 "fvt-id"
@@ -4585,6 +5472,10 @@
 "AQP-SCORE.WU_Score|OwnerKonto": [
 "score-id",
 "owner-konto"
+],
+"AQP-SCORE.WU_Score|SingleShareWeight": [
+"score-id",
+"flag"
 ],
 "AQP-SCORE.WU_Score|SleepStake": [
 "dpof-id",
@@ -4671,6 +5562,10 @@
 ],
 "AQP-SCORE.XE_CreateFvtLink": [
 "score-id",
+"fvt-id"
+],
+"AQP-SCORE.XE_CreateFvtLinksForEntity": [
+"score-entity-id",
 "fvt-id"
 ],
 "AQP-SCORE.XE_DrainBase": [
@@ -4821,9 +5716,16 @@
 "silver-score-id",
 "golden-score-id"
 ],
+"AQP-SCORE.XI_LockScoreDrift": [
+"score-id"
+],
 "AQP-SCORE.XI_RotateOwnership": [
 "score-id",
 "new-owner-konto"
+],
+"AQP-SCORE.XI_SetSingleShareWeight": [
+"score-id",
+"flag"
 ],
 "AQP-SCORE.XI_SleepStakeRecord": [
 "dpof-id",
@@ -4994,6 +5896,9 @@
 "asset-id",
 "owner-rows"
 ],
+"AQP-VCT.UC_VacateBulkDestinations": [
+"destinations"
+],
 "AQP-VCT.UC_VacateCollectableLegsToVacateArrays": [
 "legs"
 ],
@@ -5014,6 +5919,15 @@
 "beneficiary-ids",
 "nonces-array",
 "amounts-array"
+],
+"AQP-VCT.UC_VacateMergeIntRowsByDestination": [
+"destinations",
+"nonces-array",
+"amounts-array"
+],
+"AQP-VCT.UC_VacateMergeNonceRowsByDestination": [
+"destinations",
+"nonces-array"
 ],
 "AQP-VCT.UC_VacateOfLegsToVacateArrays": [
 "legs"
@@ -5127,9 +6041,6 @@
 "owner-ids",
 "beneficiary-ids",
 "amounts"
-],
-"AQP-VCT.URC_VacateBatchNonceTotalOk": [
-"nonces-array"
 ],
 "AQP-VCT.URC_VacateCollectableLegBeneficiaryOk": [
 "pool-id",
@@ -6486,6 +7397,13 @@
 "rt",
 "amount"
 ],
+"ATSU.URCi_CoilTo": [
+"funder",
+"recipient",
+"ats",
+"rt",
+"amount"
+],
 "ATSU.URCi_ColdRecovery": [
 "recoverer",
 "ats",
@@ -6551,6 +7469,14 @@
 "ATSU.URCi_WithdrawRoyalties": [
 "ats",
 "target"
+],
+"ATSU.XB_Coil": [
+"patron",
+"funder",
+"recipient",
+"ats",
+"rt",
+"amount"
 ],
 "ATSU.XI_DeployAccount": [
 "ats",
@@ -8478,6 +9404,9 @@
 "DPDC-C.UC_AndTruths": [
 "truths"
 ],
+"DPDC-C.UC_IzEquityCollectionId": [
+"id"
+],
 "DPDC-C.UEV_Amount": [
 "amount"
 ],
@@ -9035,6 +9964,9 @@
 ],
 "DPDC-MNG.UC_ComputeMinWipeSliceCount": [
 "nonce-count"
+],
+"DPDC-MNG.UC_IzEquityCollectionId": [
+"id"
 ],
 "DPDC-MNG.UCv_TakePureWipe": [
 "input",
@@ -12309,6 +13241,10 @@
 "id",
 "amount"
 ],
+"DPTF.UEV_Blessing": [
+"id",
+"existance"
+],
 "DPTF.UEV_CanAddSpecialRoleON": [
 "id"
 ],
@@ -12341,6 +13277,9 @@
 "DPTF.UEV_ExecutorIsParentKonto": [
 "executor",
 "entity-id"
+],
+"DPTF.UEV_FeeIsMutable": [
+"id"
 ],
 "DPTF.UEV_FeeLockState": [
 "id",
@@ -12377,6 +13316,9 @@
 "id",
 "existance"
 ],
+"DPTF.UEV_TransferRoleIsMutable": [
+"id"
+],
 "DPTF.UEV_Vesting": [
 "id",
 "existance"
@@ -12387,9 +13329,15 @@
 "DPTF.UEV_id": [
 "id"
 ],
+"DPTF.URC_ActiveTransferRoles": [
+"id"
+],
 "DPTF.URC_Fee": [
 "id",
 "amount"
+],
+"DPTF.URC_HasBlessing": [
+"id"
 ],
 "DPTF.URC_HasFrozen": [
 "id"
@@ -12542,6 +13490,9 @@
 "DPTF.UR_AccountSupply": [
 "id",
 "account"
+],
+"DPTF.UR_Blessing": [
+"id"
 ],
 "DPTF.UR_CanAddSpecialRole": [
 "id"
@@ -12806,6 +13757,10 @@
 "account",
 "new-balance"
 ],
+"DPTF.XI_UpdateBlessing": [
+"core-dptf",
+"blessed-dptf"
+],
 "DPTF.XI_UpdateFrozen": [
 "core-dptf",
 "frozen-dptf"
@@ -12854,29 +13809,40 @@
 "can-pause",
 "iz-special"
 ],
-"DSP.AA_OuroMinterStageTwo": [
-"fvt-ids"
+"DSP.AA_CustodiansDrainStep": [
+"fvt-id"
 ],
-"DSP.AA_OuroMinterStageTwo_InjectLeg": [
-"fvt-id",
-"reward-dptf-id",
-"amount"
+"DSP.AA_IgnisDistributorFullFlow": [],
+"DSP.AA_IgnisDistributorLeg": [
+"day",
+"leg"
 ],
-"DSP.AA_OuroMinterStageTwo_InjectLegFinalize": [
-"fvt-id",
-"reward-dptf-id",
-"amount"
+"DSP.AA_OuroMinterStageTwoFullFlow": [],
+"DSP.AA_OuroMinterStageTwoLeg": [
+"day",
+"leg"
 ],
+"DSP.AA_StoicismFullRewardFlow": [
+"fvt-id"
+],
+"DSP.A_IgnisDistributorRecord": [],
+"DSP.A_IgnisDistributorStepZero": [],
 "DSP.A_KosonMinterStageOne": [],
 "DSP.A_KosonMinterStageOne_1of3": [],
 "DSP.A_KosonMinterStageOne_2of3": [],
 "DSP.A_KosonMinterStageOne_3of3": [],
 "DSP.A_OuroMinterStageOne": [],
-"DSP.A_OuroMinterStageTwo_Flat": [],
+"DSP.A_OuroMinterStageTwoStepZero": [],
+"DSP.A_OuroMinterStageTwo_Mint": [],
+"DSP.A_SetIgnisDistributionLimits": [
+"min-threshold",
+"max-daily"
+],
 "DSP.A_StoicismMinter": [
 "stoicism-amounts",
 "stoicism-targets"
 ],
+"DSP.A_StoicismRewardFlowStepOne": [],
 "DSP.CT_Namespace": [],
 "DSP.GOV|CST1|SC_NAME": [],
 "DSP.GOV|CST2|SC_NAME": [],
@@ -12909,18 +13875,141 @@
 "policy-name"
 ],
 "DSP.P|UR_IMP": [],
+"DSP.UC_DailyOuroEmission": [
+"supply-ceiling",
+"current-ouro-supply",
+"ip"
+],
+"DSP.UC_EmissionDay": [
+"block-height"
+],
+"DSP.UC_EmissionDayFirstBlock": [
+"day"
+],
+"DSP.UC_IgnisDistributionDay": [
+"block-height"
+],
+"DSP.UC_IgnisDistributionSplit": [
+"input",
+"ip"
+],
 "DSP.UC_KosonicAutostakeSplit": [
 "input",
 "ip"
+],
+"DSP.UC_OuroCeiling": [
+"block-height"
+],
+"DSP.UC_StageTwoEmission": [
+"current-ouro-supply",
+"ip"
+],
+"DSP.UCv_EmissionLegIndex": [
+"leg"
+],
+"DSP.UCv_IgnisDistributionLegIndex": [
+"leg"
+],
+"DSP.UDC_EmissionLeg": [
+"kind",
+"rt-id",
+"amount",
+"target"
+],
+"DSP.UDC_EmissionLegs": [
+"ouro",
+"auryn",
+"auryndex",
+"emission",
+"snakes-auryn",
+"subs-auryn"
+],
+"DSP.UDC_IgnisDistributionLegs": [
+"ignis-id",
+"auryndex",
+"split"
 ],
 "DSP.URC_DailyKOSON": [
 "iz-game-live"
 ],
 "DSP.URC_DailyOURO": [],
 "DSP.URC_Gassless": [],
-"DSP.URC_StageTwoResidual": [],
-"DSP.URHC_StageTwoPlan": [
-"fvt-ids"
+"DSP.URC_IgnisDistributionFirstUnsettled": [],
+"DSP.URC_IgnisDistributionLastRecorded": [],
+"DSP.URC_IgnisDistributionLastSettled": [],
+"DSP.URC_IgnisDistributionLegExecuted": [
+"day",
+"leg"
+],
+"DSP.URC_IgnisDistributionOutstanding": [
+"day"
+],
+"DSP.URC_IgnisDistributionSettled": [
+"day"
+],
+"DSP.URC_OuroEmissionDue": [],
+"DSP.URC_OuroEmissionFirstUnsettled": [],
+"DSP.URC_OuroEmissionLastMinted": [],
+"DSP.URC_OuroEmissionLastSettled": [],
+"DSP.URC_OuroEmissionLegExecuted": [
+"day",
+"leg"
+],
+"DSP.URC_OuroEmissionOutstanding": [
+"day"
+],
+"DSP.URC_OuroEmissionSettled": [
+"day"
+],
+"DSP.URCv_OuroEmissionRange": [
+"from-day",
+"to-day"
+],
+"DSP.UR_IgnisDistributionDay": [
+"day"
+],
+"DSP.UR_IgnisDistributionLeg": [
+"day",
+"leg"
+],
+"DSP.UR_IgnisDistributionLegs": [
+"day"
+],
+"DSP.UR_IgnisDistributionMaxDaily": [],
+"DSP.UR_IgnisDistributionMinThreshold": [],
+"DSP.UR_OuroEmissionDay": [
+"day"
+],
+"DSP.UR_OuroEmissionLeg": [
+"day",
+"leg"
+],
+"DSP.UR_OuroEmissionLegs": [
+"day"
+],
+"DSP.XI_MarkIgnisDistributionLeg": [
+"day",
+"leg"
+],
+"DSP.XI_MarkOuroEmissionLeg": [
+"day",
+"leg"
+],
+"DSP.XI_RecordIgnisDistribution": [
+"day",
+"block-height",
+"balance-before",
+"amount",
+"legs"
+],
+"DSP.XI_RecordOuroEmission": [
+"day",
+"block-height",
+"supply-ceiling",
+"supply-before",
+"amount",
+"on-time",
+"legs"
 ],
 "ELITE.CT_Bar": [],
 "ELITE.CT_Namespace": [],
@@ -12960,6 +14049,10 @@
 "id",
 "account"
 ],
+"EQUITY.CAP_EquityCreator": [
+"executor",
+"id"
+],
 "EQUITY.CT_Bar": [],
 "EQUITY.C_IssueShareholderCollection": [
 "patron",
@@ -12970,6 +14063,12 @@
 "ignis-royalty",
 "ipfs-links"
 ],
+"EQUITY.C_IssueShares": [
+"patron",
+"executor",
+"id",
+"millions"
+],
 "EQUITY.C_MorphPackageShares": [
 "patron",
 "executor",
@@ -12977,6 +14076,39 @@
 "input-nonce",
 "input-amount",
 "output-nonce"
+],
+"EQUITY.C_RetireShares": [
+"patron",
+"executor",
+"id",
+"millions"
+],
+"EQUITY.C_RotateCompanyCreator": [
+"patron",
+"executor",
+"id",
+"new-creator"
+],
+"EQUITY.C_SetCompanyBranding": [
+"patron",
+"executor",
+"id",
+"logo",
+"description",
+"website",
+"social"
+],
+"EQUITY.C_TogglePauseShares": [
+"patron",
+"executor",
+"id",
+"toggle"
+],
+"EQUITY.C_UpgradeCompanyBranding": [
+"patron",
+"executor",
+"id",
+"months"
 ],
 "EQUITY.GOV|Demiurgoi": [],
 "EQUITY.P|A_Add": [
@@ -13011,28 +14143,59 @@
 "EQUITY.UC_Name": [
 "collection-name"
 ],
+"EQUITY.UC_ShareSplit": [
+"millions",
+"k"
+],
 "EQUITY.UEV_Convert": [
 "id",
 "input-tier",
 "input-tier-amount",
 "output-tier"
 ],
+"EQUITY.UEV_CreatorRotation": [
+"id",
+"old-creator",
+"new-creator"
+],
 "EQUITY.UEV_EquitySemiFungibleID": [
+"id"
+],
+"EQUITY.UEV_EscrowBacked": [
+"id"
+],
+"EQUITY.UEV_ExecutorIzCompanyCreator": [
+"executor",
 "id"
 ],
 "EQUITY.UEV_Morph": [
 "input-nonce",
 "output-nonce"
 ],
+"EQUITY.UEV_RetireFloor": [
+"id",
+"millions"
+],
+"EQUITY.UEV_RetireHolding": [
+"id",
+"account",
+"millions"
+],
 "EQUITY.UEV_ShareAmountsForMaking": [
 "id",
 "shares-amount",
 "package-share-tier"
 ],
+"EQUITY.UEV_ShareMillions": [
+"millions"
+],
 "EQUITY.UEV_SharePackageTier": [
 "package-share-tier"
 ],
 "EQUITY.URC_CombineCapacity": [
+"id"
+],
+"EQUITY.URC_EscrowHeld": [
 "id"
 ],
 "EQUITY.URC_IzEquitySemiFungible": [
@@ -13042,6 +14205,15 @@
 "id",
 "shares-amount",
 "package-share-tier"
+],
+"EQUITY.URC_PackageConstant": [
+"id"
+],
+"EQUITY.URC_RequiredEscrow": [
+"id"
+],
+"EQUITY.URC_ShareMillions": [
+"id"
 ],
 "EQUITY.URC_SharesPerMillion": [
 "id"
@@ -13076,12 +14248,29 @@
 "input-package-share-tier-amount",
 "output-package-share-tier"
 ],
+"EQUITY.XI_IssueShares": [
+"patron",
+"executor",
+"id",
+"millions"
+],
 "EQUITY.XI_MakePackageShares": [
 "patron",
 "executor",
 "id",
 "shares-amount",
 "package-share-tier"
+],
+"EQUITY.XI_RetireShares": [
+"patron",
+"executor",
+"id",
+"millions"
+],
+"EQUITY.XI_RotateCompanyCreator": [
+"id",
+"old-creator",
+"new-creator"
 ],
 "EXPLORER.CT_Bar": [],
 "EXPLORER.CT_Namespace": [],
@@ -13962,12 +15151,22 @@
 "unwrapper",
 "amount"
 ],
+"INFO-ONE.INFO_LIQUID|UnwrapUnity": [
+"patron",
+"unwrapper",
+"amount"
+],
 "INFO-ONE.INFO_LIQUID|UnwrapUrStoa": [
 "patron",
 "unwrapper",
 "amount"
 ],
 "INFO-ONE.INFO_LIQUID|WrapStoa": [
+"patron",
+"wrapper",
+"amount"
+],
+"INFO-ONE.INFO_LIQUID|WrapUnity": [
 "patron",
 "wrapper",
 "amount"
@@ -14247,6 +15446,17 @@
 "dpof",
 "nonce"
 ],
+"INFO-ONE.INFO_VST|Bless": [
+"patron",
+"blesser",
+"bless-output",
+"dptf",
+"amount"
+],
+"INFO-ONE.INFO_VST|CreateBlessedLink": [
+"patron",
+"dptf"
+],
 "INFO-ONE.INFO_VST|CreateFrozenLink": [
 "patron",
 "dptf"
@@ -14295,6 +15505,12 @@
 "merger",
 "dpof",
 "nonces"
+],
+"INFO-ONE.INFO_VST|RepurposeBlessed": [
+"patron",
+"dptf-to-repurpose",
+"repurpose-from",
+"repurpose-to"
 ],
 "INFO-ONE.INFO_VST|RepurposeFrozen": [
 "patron",
@@ -15140,6 +16356,12 @@
 "ignis-royalty",
 "ipfs-links"
 ],
+"INFO-TWO.INFO_DPSF|IssueShares": [
+"patron",
+"account",
+"id",
+"millions"
+],
 "INFO-TWO.INFO_DPSF|Make": [
 "patron",
 "account",
@@ -15185,6 +16407,12 @@
 "id",
 "new-account"
 ],
+"INFO-TWO.INFO_DPSF|PauseCompany": [
+"patron",
+"account",
+"id",
+"toggle"
+],
 "INFO-TWO.INFO_DPSF|RemoveNonceScore": [
 "patron",
 "id",
@@ -15220,6 +16448,23 @@
 "repurpose-to",
 "nonces",
 "amounts"
+],
+"INFO-TWO.INFO_DPSF|RetireShares": [
+"patron",
+"account",
+"id",
+"millions"
+],
+"INFO-TWO.INFO_DPSF|RotateCompanyCreator": [
+"patron",
+"account",
+"id",
+"new-creator"
+],
+"INFO-TWO.INFO_DPSF|SetCompanyBranding": [
+"patron",
+"account",
+"id"
 ],
 "INFO-TWO.INFO_DPSF|ToggleAddQuantityRole": [
 "patron",
@@ -15461,6 +16706,12 @@
 "entity-id",
 "months"
 ],
+"INFO-TWO.INFO_DPSF|UpgradeCompanyBranding": [
+"patron",
+"account",
+"id",
+"months"
+],
 "INFO-TWO.INFO_DPSF|WipeClean": [
 "patron",
 "account",
@@ -15521,6 +16772,13 @@
 "input-nonce",
 "input-amount",
 "output-nonce"
+],
+"INFO-TWO.INFO_EQUITY|ShareMove": [
+"patron",
+"account",
+"id",
+"millions",
+"issuing"
 ],
 "INFO-ZERO.GOV|Demiurgoi": [],
 "KBN.A_BunnyRGBSet": [
@@ -15637,12 +16895,22 @@
 "executor",
 "amount"
 ],
+"LIQUID.C_UnwrapUnity": [
+"patron",
+"executor",
+"amount"
+],
 "LIQUID.C_UnwrapUrStoa": [
 "patron",
 "executor",
 "amount"
 ],
 "LIQUID.C_WrapStoa": [
+"patron",
+"executor",
+"amount"
+],
+"LIQUID.C_WrapUnity": [
 "patron",
 "executor",
 "amount"
@@ -15665,6 +16933,7 @@
 "policy-guard"
 ],
 "LIQUID.P|A_Define": [],
+"LIQUID.P|A_DefineUnity": [],
 "LIQUID.P|A_RemoveIMP": [
 "policy-guard"
 ],
@@ -15685,11 +16954,19 @@
 "unwrapper",
 "amount"
 ],
+"LIQUID.URCi_UnwrapUnity": [
+"unwrapper",
+"amount"
+],
 "LIQUID.URCi_UnwrapUrStoa": [
 "unwrapper",
 "amount"
 ],
 "LIQUID.URCi_WrapStoa": [
+"wrapper",
+"amount"
+],
+"LIQUID.URCi_WrapUnity": [
 "wrapper",
 "amount"
 ],
@@ -16176,6 +17453,32 @@
 "O-UI-EIGHT.URH_01|Header": [
 "account"
 ],
+"O-UI-FIFTEEN.GOV|Demiurgoi": [],
+"O-UI-FIFTEEN.URC_15|Agency": [
+"fvt-id",
+"agency"
+],
+"O-UI-FIFTEEN.URC_15|AgencyPool": [
+"score-entity-id"
+],
+"O-UI-FIFTEEN.URC_15|EffectiveCapture": [
+"fvt-id",
+"score-entity-id"
+],
+"O-UI-FIFTEEN.URC_15|OracleConfig": [],
+"O-UI-FIFTEEN.URH_15|AgenciesOfVault": [
+"fvt-id"
+],
+"O-UI-FIFTEEN.URH_15|Delegation": [
+"account"
+],
+"O-UI-FIFTEEN.URH_15|MineToRun": [
+"operator"
+],
+"O-UI-FIFTEEN.URH_15|MyDelegatedPools": [
+"account"
+],
+"O-UI-FIFTEEN.URH_15|Vaults": [],
 "O-UI-FOUR.GOV|Demiurgoi": [],
 "O-UI-FOUR.UC_Price": [
 "input-price"
@@ -16214,6 +17517,9 @@
 "account"
 ],
 "O-UI-FOURTEEN.URH_14|PoolForAsset": [
+"asset-id"
+],
+"O-UI-FOURTEEN.URH_14|PoolsForAsset": [
 "asset-id"
 ],
 "O-UI-NINE.GOV|Demiurgoi": [],
@@ -17011,6 +18317,7 @@
 "entries"
 ],
 "PYTHIA.XI_RecordRevocationAtHeight": [],
+"RPS.AA_MigrateMinInject": [],
 "RPS.CT_AqpScName": [],
 "RPS.CT_Bar": [],
 "RPS.GOV|Demiurgoi": [],
@@ -17045,6 +18352,10 @@
 ],
 "RPS.UC_PerMilleRow": [
 "row"
+],
+"RPS.UCk_FarmPending": [
+"fvt-id",
+"score-entity-id"
 ],
 "RPS.UCk_ForcedFixCount": [
 "fvt-id",
@@ -17104,6 +18415,7 @@
 "current-rps",
 "available-rewards",
 "unclaimed-count",
+"dormant-claim-count",
 "zombie-rewards",
 "segmentation",
 "reward-kind",
@@ -17112,6 +18424,7 @@
 "stream-last-release",
 "stream-unreleased",
 "royalty-rewards",
+"min-inject-amount",
 "fvt-id",
 "dptf-id"
 ],
@@ -17142,6 +18455,7 @@
 ],
 "RPS.UDC_FVT|ScoreEntityLink": [
 "score-entity-type",
+"earning-user-count",
 "enabled",
 "swpair",
 "ghost-tvl-weight",
@@ -17214,30 +18528,21 @@
 "score-entity-id",
 "reward-dptf-id"
 ],
-"RPS.URC_CollectForcedFixIgnis": [
-"patron",
-"fvt-id",
-"reward-dptf-id"
-],
-"RPS.URC_CollectTransferLegIgnis": [
-"patron",
-"pool-id",
-"fvt-id",
-"score-entity-type",
-"score-entity-id",
-"reward-dptf-id"
-],
-"RPS.URC_CollectXferIgnis": [
-"id",
-"patron",
-"amount"
-],
 "RPS.URC_ComputeTripletLanes": [
 "user-id",
 "pool-id",
 "triplet-id"
 ],
+"RPS.URC_DelegationQuintessence": [
+"score-entity-id"
+],
 "RPS.URC_FarmInjectDenominatorFresh": [
+"fvt-id"
+],
+"RPS.URC_FarmTemplateFields": [
+"fvt-id"
+],
+"RPS.URC_FvtEnabledMemberCount": [
 "fvt-id"
 ],
 "RPS.URC_FvtExists": [
@@ -17252,10 +18557,20 @@
 "RPS.URC_FvtHasScoreEntityLinks": [
 "fvt-id"
 ],
+"RPS.URC_FvtIzLatched": [
+"fvt-id"
+],
+"RPS.URC_FvtMemberCountsCoherent": [
+"fvt-id"
+],
 "RPS.URC_FvtMemberDebNeedsFix": [
 "fvt-id",
 "user-id",
 "score-entity-type",
+"score-entity-id"
+],
+"RPS.URC_FvtPendingExists": [
+"fvt-id",
 "score-entity-id"
 ],
 "RPS.URC_FvtResolveClass": [
@@ -17314,16 +18629,6 @@
 "fvt-id",
 "user-id"
 ],
-"RPS.URC_HeterogeneousLaneRouteIgnis": [
-"patron",
-"fvt-id",
-"reward-dptf-id",
-"mf-id",
-"amt-b",
-"amt-s",
-"amt-g",
-"prec"
-],
 "RPS.URC_InjectDenominator": [
 "fvt-id"
 ],
@@ -17339,6 +18644,10 @@
 "account"
 ],
 "RPS.URC_MemberEffectiveCapture": [
+"fvt-id",
+"score-entity-id"
+],
+"RPS.URC_MemberEffectiveCaptureUnits": [
 "fvt-id",
 "score-entity-id"
 ],
@@ -17394,6 +18703,10 @@
 ],
 "RPS.URC_ScoreEntityMemberWeight": [
 "fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
+"RPS.URC_ScoreEntityTemplateFields": [
 "score-entity-type",
 "score-entity-id"
 ],
@@ -17467,106 +18780,10 @@
 "dptf-id",
 "deb-user"
 ],
-"RPS.URCi_AddRewardLink": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_AddScoreEntity": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_BurnRoyaltyCustody": [
-"fvt-id",
-"reward-dptf-id"
-],
-"RPS.URCi_Collect": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_CollectFull": [
-"patron",
-"fvt-id",
-"score-entity-type",
-"score-entity-id",
-"reward-dptf-id"
-],
-"RPS.URCi_CollectableStakeFlow": [
-"pool-id",
-"owner-id",
-"beneficiary-id",
-"collectable-id",
-"son",
-"nonces",
-"nonce-amounts",
-"direction"
-],
-"RPS.URCi_Control": [
-"fvt-id"
-],
-"RPS.URCi_FuelRoyaltyCustody": [
-"fvt-id",
-"reward-dptf-id",
-"swpair"
-],
 "RPS.URCi_Inject": [
 "op-key",
 "fvt-id",
 "output"
-],
-"RPS.URCi_InjectFull": [
-"op-key",
-"patron",
-"fvt-id",
-"reward-dptf-id",
-"amount"
-],
-"RPS.URCi_OrtoFungibleStakeFlow": [
-"pool-id",
-"owner-id",
-"beneficiary-id",
-"dpof-id",
-"nonces",
-"direction"
-],
-"RPS.URCi_RotateOwnership": [
-"fvt-id"
-],
-"RPS.URCi_SetCommonDenominator": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_SetMosaic": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_SetQualitySplit": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_SetSplitMode": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_ToggleRewardLink": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_ToggleScoreEntityLink": [
-"fvt-id",
-"output"
-],
-"RPS.URCi_TrueFungibleStakeFlow": [
-"pool-id",
-"owner-id",
-"beneficiary-id",
-"dptf-id",
-"amount",
-"direction"
-],
-"RPS.URCi_WithdrawRoyaltyCustody": [
-"fvt-id",
-"reward-dptf-id",
-"destination"
 ],
 "RPS.URHC_BuildInjectScorePlans": [
 "fvt-id"
@@ -17582,6 +18799,9 @@
 "distinct-fvts"
 ],
 "RPS.URH_FvtEnabledScoreEntityIdsForFvt": [
+"fvt-id"
+],
+"RPS.URH_FvtPendingIdsForFvt": [
 "fvt-id"
 ],
 "RPS.URH_FvtPresentUsers": [
@@ -17603,6 +18823,9 @@
 "fvt-id",
 "dptf-id",
 "user-id"
+],
+"RPS.UR_FVT-MC|Counts": [
+"fvt-id"
 ],
 "RPS.UR_FVT-MF|Active": [
 "multiplet-family-id"
@@ -17641,10 +18864,23 @@
 "score-entity-id",
 "dptf-id"
 ],
+"RPS.UR_FVT-MV|DormantClaimCount": [
+"fvt-id",
+"score-entity-id",
+"dptf-id"
+],
 "RPS.UR_FVT-MV|UnclaimedCount": [
 "fvt-id",
 "score-entity-id",
 "dptf-id"
+],
+"RPS.UR_FVT-PND|Pending": [
+"fvt-id",
+"score-entity-id"
+],
+"RPS.UR_FVT-PND|Registrant": [
+"fvt-id",
+"score-entity-id"
 ],
 "RPS.UR_FVT-QS|BronzeSplit": [
 "fvt-id",
@@ -17670,11 +18906,19 @@
 "fvt-id",
 "dptf-id"
 ],
+"RPS.UR_FVT-RG|DormantClaimCount": [
+"fvt-id",
+"dptf-id"
+],
 "RPS.UR_FVT-RG|DptfId": [
 "fvt-id",
 "dptf-id"
 ],
 "RPS.UR_FVT-RG|FvtId": [
+"fvt-id",
+"dptf-id"
+],
+"RPS.UR_FVT-RG|MinInjectAmount": [
 "fvt-id",
 "dptf-id"
 ],
@@ -17816,6 +19060,10 @@
 "fvt-id",
 "score-entity-id"
 ],
+"RPS.UR_FVT-SEL|EarningUserCount": [
+"fvt-id",
+"score-entity-id"
+],
 "RPS.UR_FVT-SEL|Enabled": [
 "fvt-id",
 "score-entity-id"
@@ -17852,9 +19100,24 @@
 "fvt-id",
 "score-entity-id"
 ],
+"RPS.UR_FVT-TPL|ExemplarId": [
+"fvt-id"
+],
+"RPS.UR_FVT-TPL|Template": [
+"fvt-id"
+],
 "RPS.UR_FVT-UP|IsPresent": [
 "fvt-id",
 "ouronet-account"
+],
+"RPS.UR_FVT|DsaFamilyId": [
+"fvt-id"
+],
+"RPS.UR_FVT|DsaUnitScore": [
+"fvt-id"
+],
+"RPS.UR_FVT|EarningLegCount": [
+"fvt-id"
 ],
 "RPS.UR_FVT|EnabledRewardCount": [
 "fvt-id"
@@ -17943,6 +19206,13 @@
 "operator-konto",
 "fee-per-mille"
 ],
+"RPS.WU_FarmTemplate": [
+"fvt-id",
+"row"
+],
+"RPS.WU_FarmTemplate|Clear": [
+"fvt-id"
+],
 "RPS.WU_FvtForcedFixCount|Add": [
 "fvt-id",
 "dptf-id",
@@ -17953,6 +19223,18 @@
 "fvt-id",
 "dptf-id",
 "user-id"
+],
+"RPS.WU_Fvt|DsaFamilyId": [
+"fvt-id",
+"dsa-family-id"
+],
+"RPS.WU_Fvt|DsaUnitScore": [
+"fvt-id",
+"dsa-unit-score"
+],
+"RPS.WU_Fvt|EarningLegCount": [
+"fvt-id",
+"earning-leg-count"
 ],
 "RPS.WU_Fvt|EnabledRewardCount": [
 "fvt-id",
@@ -17986,17 +19268,43 @@
 "fvt-id",
 "total-ghost-tvl-weight"
 ],
+"RPS.WU_MemberCounts": [
+"fvt-id",
+"enabled-count",
+"disabled-count"
+],
 "RPS.WU_MemberVault|AvailableRewards": [
 "fvt-id",
 "score-entity-id",
 "dptf-id",
 "available-rewards"
 ],
+"RPS.WU_MemberVault|DormantClaimCount": [
+"fvt-id",
+"score-entity-id",
+"dptf-id",
+"dormant-claim-count"
+],
 "RPS.WU_MemberVault|UnclaimedCount": [
 "fvt-id",
 "score-entity-id",
 "dptf-id",
 "direction"
+],
+"RPS.WU_MemberVault|UnclaimedCountSet": [
+"fvt-id",
+"score-entity-id",
+"dptf-id",
+"unclaimed-count"
+],
+"RPS.WU_PendingMember": [
+"fvt-id",
+"score-entity-id",
+"row"
+],
+"RPS.WU_PendingMember|Clear": [
+"fvt-id",
+"score-entity-id"
 ],
 "RPS.WU_RpsGlobal|AvailableRewards": [
 "fvt-id",
@@ -18007,6 +19315,16 @@
 "fvt-id",
 "dptf-id",
 "current-rps"
+],
+"RPS.WU_RpsGlobal|DormantClaimCount": [
+"fvt-id",
+"dptf-id",
+"dormant-claim-count"
+],
+"RPS.WU_RpsGlobal|MinInjectAmount": [
+"fvt-id",
+"dptf-id",
+"min-inject-amount"
 ],
 "RPS.WU_RpsGlobal|RewardEnabled": [
 "fvt-id",
@@ -18056,6 +19374,11 @@
 "score-entity-id",
 "dptf-id",
 "pending-rewards"
+],
+"RPS.WU_SEL|EarningUserCount": [
+"fvt-id",
+"score-entity-id",
+"earning-user-count"
 ],
 "RPS.WU_ScoreEntityLink|Capture": [
 "fvt-id",
@@ -18107,6 +19430,26 @@
 "ouronet-account",
 "is-present"
 ],
+"RPS.XE_2|SettleMemberTier2": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"RPS.XE_AddRewardLink": [
+"fvt-id",
+"reward-dptf-id",
+"segmentation",
+"reward-kind",
+"multiplet-family-id"
+],
+"RPS.XE_AddScoreEntity": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"swpair",
+"ghost-weight"
+],
 "RPS.XE_AdmitDelegationMember": [
 "fvt-id",
 "triplet-id",
@@ -18116,6 +19459,15 @@
 "beneficiary-id",
 "pool-id",
 "plan"
+],
+"RPS.XE_BookCollectUnclaimed": [
+"patron",
+"pool-id",
+"fvt-id",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id",
+"payout"
 ],
 "RPS.XE_BookStakeUnclaimedCounts": [
 "beneficiary-id",
@@ -18132,16 +19484,72 @@
 "pool-id",
 "settle-bundle"
 ],
+"RPS.XE_ClearFarmTemplate": [
+"fvt-id"
+],
+"RPS.XE_DropPending": [
+"fvt-id",
+"score-entity-id"
+],
+"RPS.XE_FixUserFvtDeb": [
+"user-id",
+"fvt-id"
+],
+"RPS.XE_FixUserFvtDebIn": [
+"fvt-id",
+"user-id",
+"members",
+"reward-rows"
+],
+"RPS.XE_FixUserFvtDebPenalizedIn": [
+"fvt-id",
+"reward-dptf-id",
+"user-id",
+"members",
+"reward-rows"
+],
+"RPS.XE_FixUserMemberDeb": [
+"user-id",
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
 "RPS.XE_FuelRoyalty": [
 "patron",
 "fvt-id",
 "reward-dptf-id",
 "swpair"
 ],
+"RPS.XE_FvtAddStream": [
+"op-key",
+"patron",
+"injector",
+"fvt-id",
+"reward-dptf-id",
+"amount",
+"duration"
+],
 "RPS.XE_FvtFixUserChunk": [
 "fvt-id",
 "reward-dptf-id",
 "users"
+],
+"RPS.XE_FvtForcedFixCount|Zero": [
+"fvt-id",
+"dptf-id",
+"user-id"
+],
+"RPS.XE_FvtInjectCore": [
+"op-key",
+"patron",
+"injector",
+"fvt-id",
+"reward-dptf-id",
+"amount"
+],
+"RPS.XE_FvtRewardAggregate": [
+"fvt-id",
+"row"
 ],
 "RPS.XE_FvtSweepRecomputeChunk": [
 "fvt-id",
@@ -18149,11 +19557,101 @@
 "swept-boost-class-id",
 "users"
 ],
+"RPS.XE_FvtSweepRecomputeWindow": [
+"score-ids",
+"boost-class-id",
+"win-lo",
+"win-hi"
+],
+"RPS.XE_IssueMultipletFamily": [
+"token-0-id",
+"token-1-id",
+"token-2-id",
+"ats-0-1-id",
+"ats-1-2-id"
+],
+"RPS.XE_LatchFarmTemplate": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
+"RPS.XE_MemberVault|AvailableRewards": [
+"fvt-id",
+"score-entity-id",
+"dptf-id",
+"available-rewards"
+],
+"RPS.XE_QualitySplit": [
+"fvt-id",
+"dptf-id",
+"mode",
+"bronze-split",
+"silver-split",
+"gold-split"
+],
+"RPS.XE_RecomputeMemberCounts": [
+"fvt-id"
+],
+"RPS.XE_RegisterPending": [
+"fvt-id",
+"score-entity-id",
+"registrant",
+"score-entity-type",
+"swpair",
+"ghost-weight"
+],
+"RPS.XE_ReleaseStream": [
+"fvt-id",
+"reward-dptf-id"
+],
+"RPS.XE_RotateOwnership": [
+"fvt-id",
+"new-owner-konto"
+],
+"RPS.XE_RpsGlobal": [
+"fvt-id",
+"dptf-id",
+"row"
+],
+"RPS.XE_RpsGlobal|AvailableRewards": [
+"fvt-id",
+"dptf-id",
+"available-rewards"
+],
+"RPS.XE_RpsPreScore": [
+"beneficiary-id",
+"pool-id",
+"settle-bundle"
+],
+"RPS.XE_RpsUser|LastRps": [
+"user-id",
+"fvt-id",
+"score-entity-id",
+"dptf-id",
+"last-rps"
+],
+"RPS.XE_RpsUser|PendingRewards": [
+"user-id",
+"fvt-id",
+"score-entity-id",
+"dptf-id",
+"pending-rewards"
+],
+"RPS.XE_ScoreEntityLink": [
+"fvt-id",
+"score-entity-id",
+"row"
+],
 "RPS.XE_SetAgencyFee": [
 "fvt-id",
 "score-entity-id",
 "operator-konto",
 "fee-per-mille"
+],
+"RPS.XE_SetDsaVaultPins": [
+"fvt-id",
+"dsa-family-id",
+"dsa-unit-score"
 ],
 "RPS.XE_SetExternalOracle": [
 "on"
@@ -18170,207 +19668,50 @@
 "score-entity-id",
 "delegation"
 ],
+"RPS.XE_SetMinInjectAmount": [
+"fvt-id",
+"reward-dptf-id",
+"min-inject-amount"
+],
+"RPS.XE_SetMosaic": [
+"fvt-id",
+"mosaic"
+],
 "RPS.XE_SetOracleValidity": [
 "seconds"
+],
+"RPS.XE_SetSplitMode": [
+"fvt-id",
+"split-mode"
 ],
 "RPS.XE_SweepSyncTripletLaneWeights": [
 "beneficiary-id",
 "fvt-id",
 "score-entity-id"
 ],
-"RPS.XE_WI_FvtRewardAggregate": [
-"fvt-id",
-"row"
-],
-"RPS.XE_WI_QualitySplit": [
-"fvt-id",
-"dptf-id",
-"mode",
-"bronze-split",
-"silver-split",
-"gold-split"
-],
-"RPS.XE_WI_RpsGlobal": [
-"fvt-id",
-"dptf-id",
-"row"
-],
-"RPS.XE_WI_ScoreEntityLink": [
-"fvt-id",
-"score-entity-id",
-"row"
-],
-"RPS.XE_WU_FvtForcedFixCount|Zero": [
-"fvt-id",
-"dptf-id",
-"user-id"
-],
-"RPS.XE_WU_MemberVault|AvailableRewards": [
-"fvt-id",
-"score-entity-id",
-"dptf-id",
-"available-rewards"
-],
-"RPS.XE_WU_RpsGlobal|AvailableRewards": [
-"fvt-id",
-"dptf-id",
-"available-rewards"
-],
-"RPS.XE_WU_RpsUser|LastRps": [
-"user-id",
-"fvt-id",
-"score-entity-id",
-"dptf-id",
-"last-rps"
-],
-"RPS.XE_WU_RpsUser|PendingRewards": [
-"user-id",
-"fvt-id",
-"score-entity-id",
-"dptf-id",
-"pending-rewards"
-],
-"RPS.XE_WithdrawRoyalty": [
-"patron",
-"fvt-id",
-"reward-dptf-id",
-"destination"
-],
-"RPS.XE_XI_2|SettleMemberTier2": [
-"fvt-id",
-"score-entity-type",
-"score-entity-id",
-"reward-dptf-id"
-],
-"RPS.XE_XI_AddRewardLink": [
-"fvt-id",
-"reward-dptf-id",
-"segmentation",
-"reward-kind",
-"multiplet-family-id"
-],
-"RPS.XE_XI_AddScoreEntity": [
-"fvt-id",
-"score-entity-type",
-"score-entity-id",
-"swpair",
-"ghost-weight"
-],
-"RPS.XE_XI_BookCollectUnclaimed": [
-"patron",
-"pool-id",
-"fvt-id",
-"score-entity-type",
-"score-entity-id",
-"reward-dptf-id"
-],
-"RPS.XE_XI_BookStakeUnclaimedCounts": [
-"beneficiary-id",
-"pool-id",
-"settle-bundle"
-],
-"RPS.XE_XI_CheckpointStakeRps": [
-"beneficiary-id",
-"pool-id",
-"settle-bundle"
-],
-"RPS.XE_XI_FixUserFvtDeb": [
-"user-id",
-"fvt-id"
-],
-"RPS.XE_XI_FixUserFvtDebPenalizedIn": [
-"fvt-id",
-"reward-dptf-id",
-"user-id",
-"members",
-"reward-rows"
-],
-"RPS.XE_XI_FixUserMemberDeb": [
-"user-id",
-"fvt-id",
-"score-entity-type",
-"score-entity-id"
-],
-"RPS.XE_XI_FvtAddStream": [
-"op-key",
-"patron",
-"injector",
-"fvt-id",
-"reward-dptf-id",
-"amount",
-"duration"
-],
-"RPS.XE_XI_FvtInjectCore": [
-"op-key",
-"patron",
-"injector",
-"fvt-id",
-"reward-dptf-id",
-"amount"
-],
-"RPS.XE_XI_FvtSweepRecomputeChunk": [
-"fvt-id",
-"score-entity-id",
-"swept-boost-class-id",
-"users"
-],
-"RPS.XE_XI_FvtSweepRecomputeWindow": [
-"score-ids",
-"boost-class-id",
-"win-lo",
-"win-hi"
-],
-"RPS.XE_XI_IssueMultipletFamily": [
-"token-0-id",
-"token-1-id",
-"token-2-id",
-"ats-0-1-id",
-"ats-1-2-id"
-],
-"RPS.XE_XI_ReleaseStream": [
-"fvt-id",
-"reward-dptf-id"
-],
-"RPS.XE_XI_RotateOwnership": [
-"fvt-id",
-"new-owner-konto"
-],
-"RPS.XE_XI_RpsPreScore": [
-"beneficiary-id",
-"pool-id",
-"settle-bundle"
-],
-"RPS.XE_XI_SetMosaic": [
-"fvt-id",
-"mosaic"
-],
-"RPS.XE_XI_SetSplitMode": [
-"fvt-id",
-"split-mode"
-],
-"RPS.XE_XI_SyncFvtPresence": [
+"RPS.XE_SyncFvtPresence": [
 "beneficiary-id",
 "distinct-fvts",
 "direction"
 ],
-"RPS.XE_XI_SyncFvtTotalDebMirrors": [
+"RPS.XE_SyncFvtTotalDebMirrors": [
 "pre-member-debs"
 ],
-"RPS.XE_XI_SyncTripletLaneWeights": [
+"RPS.XE_SyncTripletLaneWeights": [
 "beneficiary-id",
 "settle-plans"
 ],
-"RPS.XE_XI_ToggleRewardLink": [
+"RPS.XE_ToggleRewardLink": [
 "fvt-id",
 "reward-dptf-id",
 "enabled"
 ],
-"RPS.XE_XI_ToggleScoreEntityLink": [
+"RPS.XE_ToggleScoreEntityLink": [
 "fvt-id",
 "score-entity-id",
 "enabled"
 ],
-"RPS.XE_XI_TransferRewardDptfFromVault": [
+"RPS.XE_TransferRewardDptfFromVault": [
 "patron",
 "collector",
 "pool-id",
@@ -18378,6 +19719,12 @@
 "score-entity-type",
 "score-entity-id",
 "reward-dptf-id"
+],
+"RPS.XE_WithdrawRoyalty": [
+"patron",
+"fvt-id",
+"reward-dptf-id",
+"destination"
 ],
 "RPS.XI_1|BankScorePendingRewards": [
 "beneficiary-id",
@@ -18390,7 +19737,8 @@
 "fvt-id",
 "score-entity-type",
 "score-entity-id",
-"reward-dptf-id"
+"reward-dptf-id",
+"payout"
 ],
 "RPS.XI_1|BookUnclaimedForFvtRewardLine": [
 "beneficiary-id",
@@ -18411,6 +19759,7 @@
 ],
 "RPS.XI_1|HeterogeneousLaneRoute": [
 "patron",
+"collector",
 "fvt-id",
 "reward-dptf-id",
 "mf-id",
@@ -18430,9 +19779,29 @@
 "score-entity-id",
 "reward-dptf-id"
 ],
+"RPS.XI_2|BumpFvtEarningLegs": [
+"fvt-id",
+"direction"
+],
+"RPS.XI_2|BumpMemberVaultDormant": [
+"fvt-id",
+"score-entity-id",
+"reward-dptf-id",
+"direction"
+],
+"RPS.XI_2|BumpRpsGlobalDormant": [
+"fvt-id",
+"reward-dptf-id",
+"direction"
+],
 "RPS.XI_2|BumpRpsGlobalUnclaimed": [
 "fvt-id",
 "reward-dptf-id",
+"direction"
+],
+"RPS.XI_2|BumpSelEarningUsers": [
+"fvt-id",
+"score-entity-id",
 "direction"
 ],
 "RPS.XI_2|EnsureRpsMemberRow": [
@@ -18440,10 +19809,13 @@
 "score-entity-id",
 "reward-dptf-id"
 ],
-"RPS.XI_2|EnsureRpsUserRow": [
-"beneficiary-id",
+"RPS.XI_2|RestoreMemberUnclaimedFromCounts": [
 "fvt-id",
 "score-entity-id",
+"reward-dptf-id"
+],
+"RPS.XI_2|RestoreUnclaimedFromCounts": [
+"fvt-id",
 "reward-dptf-id"
 ],
 "RPS.XI_2|SettleMemberTier2": [
@@ -18472,22 +19844,35 @@
 "fvt-id",
 "score-entity-type",
 "score-entity-id",
-"reward-dptf-id"
+"reward-dptf-id",
+"payout"
 ],
 "RPS.XI_BookStakeUnclaimedCounts": [
 "beneficiary-id",
 "pool-id",
 "settle-bundle"
 ],
+"RPS.XI_BumpMemberCounts": [
+"fvt-id",
+"d-enabled",
+"d-disabled"
+],
 "RPS.XI_CheckpointStakeRps": [
 "beneficiary-id",
 "pool-id",
 "settle-bundle"
 ],
+"RPS.XI_ClearFarmTemplate": [
+"fvt-id"
+],
 "RPS.XI_DistributeInjectAmount": [
 "fvt-id",
 "reward-dptf-id",
 "amount"
+],
+"RPS.XI_DropPending": [
+"fvt-id",
+"score-entity-id"
 ],
 "RPS.XI_FixUserFvtDeb": [
 "user-id",
@@ -18551,6 +19936,11 @@
 "ats-0-1-id",
 "ats-1-2-id"
 ],
+"RPS.XI_LatchFarmTemplate": [
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
 "RPS.XI_MarkFvtPresence": [
 "beneficiary-id",
 "distinct-fvts"
@@ -18564,6 +19954,14 @@
 "beneficiary-id",
 "distinct-fvts"
 ],
+"RPS.XI_RegisterPending": [
+"fvt-id",
+"score-entity-id",
+"registrant",
+"score-entity-type",
+"swpair",
+"ghost-weight"
+],
 "RPS.XI_ReleaseStream": [
 "fvt-id",
 "reward-dptf-id"
@@ -18576,6 +19974,11 @@
 "beneficiary-id",
 "pool-id",
 "settle-bundle"
+],
+"RPS.XI_SetMinInjectAmount": [
+"fvt-id",
+"reward-dptf-id",
+"min-inject-amount"
 ],
 "RPS.XI_SetMosaic": [
 "fvt-id",
@@ -20509,6 +21912,7 @@
 "policy-guard"
 ],
 "TFT.P|A_Define": [],
+"TFT.P|A_DefineUnity": [],
 "TFT.P|A_RemoveIMP": [
 "policy-guard"
 ],
@@ -21692,12 +23096,22 @@
 "executor",
 "amount"
 ],
+"TS01-C2.LQD|C_UnwrapUnity": [
+"patron",
+"executor",
+"amount"
+],
 "TS01-C2.LQD|C_UnwrapUrStoa": [
 "patron",
 "executor",
 "amount"
 ],
 "TS01-C2.LQD|C_WrapStoa": [
+"patron",
+"executor",
+"amount"
+],
+"TS01-C2.LQD|C_WrapUnity": [
 "patron",
 "executor",
 "amount"
@@ -21753,6 +23167,18 @@
 "dpof",
 "nonce"
 ],
+"TS01-C2.VST|C_Bless": [
+"patron",
+"executor",
+"bless-output",
+"dptf",
+"amount"
+],
+"TS01-C2.VST|C_CreateBlessedLink": [
+"patron",
+"executor",
+"dptf"
+],
 "TS01-C2.VST|C_CreateFrozenLink": [
 "patron",
 "executor",
@@ -21798,6 +23224,13 @@
 "executor",
 "dpof",
 "nonces"
+],
+"TS01-C2.VST|C_RepurposeBlessed": [
+"patron",
+"executor",
+"executee",
+"dptf-to-repurpose",
+"repurpose-to"
 ],
 "TS01-C2.VST|C_RepurposeFrozen": [
 "patron",
@@ -22384,6 +23817,18 @@
 "nonce",
 "how-many-sets"
 ],
+"TS02-C1.DPSF|CC_IssueShares": [
+"patron",
+"executor",
+"id",
+"millions"
+],
+"TS02-C1.DPSF|CC_RetireShares": [
+"patron",
+"executor",
+"id",
+"millions"
+],
 "TS02-C1.DPSF|CC_WipeHeavy": [
 "patron",
 "executor",
@@ -22547,6 +23992,12 @@
 "executee",
 "id"
 ],
+"TS02-C1.DPSF|C_PauseCompany": [
+"patron",
+"executor",
+"id",
+"toggle"
+],
 "TS02-C1.DPSF|C_RemoveNonceScore": [
 "patron",
 "executor",
@@ -22585,6 +24036,21 @@
 "repurpose-to",
 "nonces",
 "amounts"
+],
+"TS02-C1.DPSF|C_RotateCompanyCreator": [
+"patron",
+"executor",
+"id",
+"new-creator"
+],
+"TS02-C1.DPSF|C_SetCompanyBranding": [
+"patron",
+"executor",
+"id",
+"logo",
+"description",
+"website",
+"social"
 ],
 "TS02-C1.DPSF|C_ToggleAddQuantityRole": [
 "patron",
@@ -22836,6 +24302,12 @@
 "patron",
 "executor",
 "entity-id",
+"months"
+],
+"TS02-C1.DPSF|C_UpgradeCompanyBranding": [
+"patron",
+"executor",
+"id",
 "months"
 ],
 "TS02-C1.DPSF|C_WipeClean": [
@@ -23459,6 +24931,15 @@
 "executor",
 "on"
 ],
+"TS02-C3.AQP-DSA|CC_IssueAgency": [
+"patron",
+"executor",
+"fvt-id",
+"agency-name",
+"fee-per-mille",
+"stake-nonces",
+"stake-amounts"
+],
 "TS02-C3.AQP-DSA|CC_OpenAgency": [
 "patron",
 "executor",
@@ -23467,7 +24948,18 @@
 "score-entity-id",
 "fee-per-mille",
 "collectable-id",
-"stake-nonces"
+"stake-nonces",
+"stake-amounts"
+],
+"TS02-C3.AQP-DSA|CC_ReopenAgency": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id",
+"fee-per-mille",
+"display-name",
+"stake-nonces",
+"stake-amounts"
 ],
 "TS02-C3.AQP-DSA|C_BurnRoyalty": [
 "patron",
@@ -23475,12 +24967,19 @@
 "fvt-id",
 "reward-dptf-id"
 ],
+"TS02-C3.AQP-DSA|C_CloseAgency": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
 "TS02-C3.AQP-DSA|C_DefineDelegationVault": [
 "patron",
 "executor",
 "fvt-id",
 "model-id",
-"unit-score"
+"unit-score",
+"multiplet-family-id"
 ],
 "TS02-C3.AQP-DSA|C_FuelRoyalty": [
 "patron",
@@ -23520,6 +25019,49 @@
 "fvt-id",
 "reward-dptf-id"
 ],
+"TS02-C3.AQP-EVCT|AA_EvictSingleReward": [
+"executor",
+"fvt-id",
+"beneficiary",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"TS02-C3.AQP-EVCT|AA_FullEvictRewards": [
+"executor",
+"fvt-id"
+],
+"TS02-C3.AQP-EVCT|AAp_EvictMultiRewards": [
+"executor",
+"fvt-id",
+"beneficiaries",
+"score-entity-types",
+"score-entity-ids",
+"reward-dptf-ids"
+],
+"TS02-C3.AQP-EVCT|CC_EvictSingleReward": [
+"patron",
+"executor",
+"fvt-id",
+"beneficiary",
+"score-entity-type",
+"score-entity-id",
+"reward-dptf-id"
+],
+"TS02-C3.AQP-EVCT|CC_FullEvictRewards": [
+"patron",
+"executor",
+"fvt-id"
+],
+"TS02-C3.AQP-EVCT|CCp_EvictMultiRewards": [
+"patron",
+"executor",
+"fvt-id",
+"beneficiaries",
+"score-entity-types",
+"score-entity-ids",
+"reward-dptf-ids"
+],
 "TS02-C3.AQP-FVT|CC_ClearPoolSweep": [
 "patron",
 "pool-id"
@@ -23553,6 +25095,20 @@
 "reward-dptf-id",
 "amount",
 "duration"
+],
+"TS02-C3.AQP-FVT|CC_LatchFarmTemplate": [
+"patron",
+"executor",
+"fvt-id"
+],
+"TS02-C3.AQP-FVT|CC_LatchStreamEligible": [
+"patron",
+"executor",
+"fvt-id"
+],
+"TS02-C3.AQP-FVT|CC_RecomputeMemberCounts": [
+"patron",
+"fvt-id"
 ],
 "TS02-C3.AQP-FVT|CC_SweepBegin": [
 "patron",
@@ -23607,6 +25163,17 @@
 "score-entity-type",
 "score-entity-id"
 ],
+"TS02-C3.AQP-FVT|C_AdmitScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
+"TS02-C3.AQP-FVT|C_ClearFarmTemplate": [
+"patron",
+"executor",
+"fvt-id"
+],
 "TS02-C3.AQP-FVT|C_Control": [
 "patron",
 "executor",
@@ -23637,6 +25204,19 @@
 "ats-0-1-id",
 "ats-1-2-id"
 ],
+"TS02-C3.AQP-FVT|C_RegisterScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-type",
+"score-entity-id"
+],
+"TS02-C3.AQP-FVT|C_RejectScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
 "TS02-C3.AQP-FVT|C_RotateOwnership": [
 "patron",
 "executor",
@@ -23648,6 +25228,13 @@
 "executor",
 "fvt-id",
 "common-denominator"
+],
+"TS02-C3.AQP-FVT|C_SetMinInjectAmount": [
+"patron",
+"executor",
+"fvt-id",
+"reward-dptf-id",
+"min-inject-amount"
 ],
 "TS02-C3.AQP-FVT|C_SetMosaic": [
 "patron",
@@ -23686,6 +25273,12 @@
 "score-entity-id",
 "enabled"
 ],
+"TS02-C3.AQP-FVT|C_WithdrawScoreEntity": [
+"patron",
+"executor",
+"fvt-id",
+"score-entity-id"
+],
 "TS02-C3.AQP-FVT|REPL_BootstrapTreasury": [
 "patron",
 "fvt-id",
@@ -23699,6 +25292,32 @@
 "owner-konto",
 "score-id",
 "reward-dptf-id"
+],
+"TS02-C3.AQP-POOL|AAp_BatchDrainCollectable": [
+"pool-id",
+"collectable-id",
+"son",
+"owner-ids",
+"beneficiary-ids",
+"nonces-array",
+"amounts-array"
+],
+"TS02-C3.AQP-POOL|AAp_BatchDrainOrtoFungible": [
+"pool-id",
+"dpof-id",
+"owner-ids",
+"beneficiary-ids",
+"nonces-array"
+],
+"TS02-C3.AQP-POOL|AAp_BatchDrainTrueFungible": [
+"pool-id",
+"dptf-id",
+"owner-ids",
+"beneficiary-ids",
+"amounts"
+],
+"TS02-C3.AQP-POOL|A_FinalizeVacate": [
+"pool-id"
 ],
 "TS02-C3.AQP-POOL|CC_FinalizeScoreRevoke": [
 "patron",
@@ -23761,7 +25380,8 @@
 "executee",
 "pool-id",
 "collectable-id",
-"nonces"
+"nonces",
+"nonce-amounts"
 ],
 "TS02-C3.AQP-POOL|CC_StakeTrueFungible": [
 "patron",
@@ -23842,32 +25462,6 @@
 "score-id",
 "beneficiaries"
 ],
-"TS02-C3.AQP-POOL|CCp_BatchDrainCollectable": [
-"patron",
-"pool-id",
-"collectable-id",
-"son",
-"owner-ids",
-"beneficiary-ids",
-"nonces-array",
-"amounts-array"
-],
-"TS02-C3.AQP-POOL|CCp_BatchDrainOrtoFungible": [
-"patron",
-"pool-id",
-"dpof-id",
-"owner-ids",
-"beneficiary-ids",
-"nonces-array"
-],
-"TS02-C3.AQP-POOL|CCp_BatchDrainTrueFungible": [
-"patron",
-"pool-id",
-"dptf-id",
-"owner-ids",
-"beneficiary-ids",
-"amounts"
-],
 "TS02-C3.AQP-POOL|CCp_BatchVacateCollectables": [
 "patron",
 "pool-id",
@@ -23936,11 +25530,6 @@
 "executor",
 "pool-id"
 ],
-"TS02-C3.AQP-POOL|C_FinalizeVacate": [
-"patron",
-"executor",
-"pool-id"
-],
 "TS02-C3.AQP-POOL|C_Issue": [
 "patron",
 "executor",
@@ -23974,6 +25563,10 @@
 "pool-id",
 "score-id",
 "accounts"
+],
+"TS02-C3.AQP-SCR|A_MakeScoreCritical": [
+"executor",
+"score-id"
 ],
 "TS02-C3.AQP-SCR|C_CombineTripletScoreModel": [
 "patron",
@@ -24094,11 +25687,22 @@
 "precision",
 "mx-frozen"
 ],
+"TS02-C3.AQP-SCR|C_LockScoreDrift": [
+"patron",
+"executor",
+"score-id"
+],
 "TS02-C3.AQP-SCR|C_RotateScoreOwnership": [
 "patron",
 "executor",
 "executee",
 "score-id"
+],
+"TS02-C3.AQP-SCR|C_SetSingleShareWeight": [
+"patron",
+"executor",
+"score-id",
+"flag"
 ],
 "TS02-C3.CT_Bar": [],
 "TS02-C3.GOV|Demiurgoi": [],
@@ -24122,6 +25726,7 @@
 "policy-guard"
 ],
 "TS02-C3.P|A_Define": [],
+"TS02-C3.P|A_DefineUnity": [],
 "TS02-C3.P|A_RemoveIMP": [
 "policy-guard"
 ],
@@ -25053,6 +26658,10 @@
 "m"
 ],
 "U|VST.CT_Bar": [],
+"U|VST.UC_BlessedID": [
+"dptf-name",
+"dptf-ticker"
+],
 "U|VST.UC_EquityID": [
 "sft-name",
 "sft-ticker"
@@ -25110,6 +26719,13 @@
 "dpof",
 "nonce"
 ],
+"VST.C_Bless": [
+"patron",
+"executor",
+"bless-output",
+"dptf",
+"amount"
+],
 "VST.C_Brumate": [
 "patron",
 "executor",
@@ -25126,6 +26742,11 @@
 "rt",
 "amount",
 "dayz"
+],
+"VST.C_CreateBlessedLink": [
+"patron",
+"executor",
+"dptf"
 ],
 "VST.C_CreateFrozenLink": [
 "patron",
@@ -25172,6 +26793,13 @@
 "executor",
 "dpof",
 "nonces"
+],
+"VST.C_RepurposeBlessed": [
+"patron",
+"executor",
+"executee",
+"dptf-to-repurpose",
+"repurpose-to"
 ],
 "VST.C_RepurposeFrozen": [
 "patron",
@@ -25366,6 +26994,12 @@
 "awaker",
 "dpof",
 "nonce"
+],
+"VST.URCi_Bless": [
+"blesser",
+"bless-output",
+"dptf",
+"amount"
 ],
 "VST.URCi_Brumate": [
 "brumator",

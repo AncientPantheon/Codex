@@ -64,6 +64,18 @@ export interface CodexMasterSeed {
    * writer.
    */
   readonly formerOuroAccountIds?: readonly string[];
+  /**
+   * Every `IStoaChainSeed.id` displaced from {@link chainwebSeedId}, in the
+   * same order and under the same rules as {@link formerOuroAccountIds}.
+   *
+   * The Chainweb face was the one face with NO former-holder history, so a
+   * displaced master seed could not read "Former Master Chainweb Seed" even
+   * in principle — and because nothing clears a seed's `isPrime` on this side
+   * either, the displaced kickstart seed kept reading as the master while the
+   * settled one read only its stored name. Read this field through
+   * {@link isFormerMasterChainwebSeed}, which applies the seal gate.
+   */
+  readonly formerChainwebSeedIds?: readonly string[];
   /** Every `IArweaveSeed.id` displaced from {@link arweaveSeedId}, in the
    *  same order and under the same rules as {@link formerOuroAccountIds}. */
   readonly formerArweaveSeedIds?: readonly string[];
@@ -126,8 +138,10 @@ export function describeCodexMasterSeed(
  * Carry the former-holder history of `previous` onto `next`, appending any id
  * this transition displaces.
  *
- * The ONE writer of {@link CodexMasterSeed.formerOuroAccountIds} and
- * {@link CodexMasterSeed.formerArweaveSeedIds}. It lives here, beside the
+ * The ONE writer of {@link CodexMasterSeed.formerOuroAccountIds},
+ * {@link CodexMasterSeed.formerChainwebSeedIds} and
+ * {@link CodexMasterSeed.formerArweaveSeedIds} — all three faces through the
+ * one `appendDisplaced` rule, never a per-face copy of it. It lives here, beside the
  * shape it maintains, rather than inside `setCodexMasterSeed`, so the
  * append-only rule is a pure function with its own unit tests instead of a
  * fragment of a persisting store action.
@@ -157,6 +171,11 @@ export function recordFormerMasterIds(
     previous?.ouroAccountId,
     next.ouroAccountId
   );
+  const formerChainwebSeedIds = appendDisplaced(
+    next.formerChainwebSeedIds,
+    previous?.chainwebSeedId,
+    next.chainwebSeedId
+  );
   const formerArweaveSeedIds = appendDisplaced(
     next.formerArweaveSeedIds,
     previous?.arweaveSeedId,
@@ -171,6 +190,7 @@ export function recordFormerMasterIds(
     previous?.legacyPrimeOuroAccountId || next.legacyPrimeOuroAccountId;
   if (
     formerOuroAccountIds === next.formerOuroAccountIds &&
+    formerChainwebSeedIds === next.formerChainwebSeedIds &&
     formerArweaveSeedIds === next.formerArweaveSeedIds &&
     legacyPrimeOuroAccountId === next.legacyPrimeOuroAccountId
   ) {
@@ -179,6 +199,7 @@ export function recordFormerMasterIds(
   return {
     ...next,
     ...(formerOuroAccountIds ? { formerOuroAccountIds } : {}),
+    ...(formerChainwebSeedIds ? { formerChainwebSeedIds } : {}),
     ...(formerArweaveSeedIds ? { formerArweaveSeedIds } : {}),
     ...(legacyPrimeOuroAccountId ? { legacyPrimeOuroAccountId } : {}),
   };
@@ -291,8 +312,27 @@ export function isFormerMasterArweaveSeed(
   return isDisplacedHolder(seedId, row?.formerArweaveSeedIds, row?.arweaveSeedId, progress);
 }
 
-/** The one copy of the former-holder rule the two predicates share, so the
- *  account and ArWeave faces can never answer by different logic. */
+/**
+ * True when `seedId` is a FORMER Master Chainweb Seed — the Chainweb-face
+ * twin of {@link isFormerMasterAccount}, including its seal gate. See that
+ * function for why `progress` is required and why it fails CLOSED.
+ *
+ * This is the predicate `masterChainwebSeedName` consults, so the "Former"
+ * designation on the seeds surfaces cannot be rendered without the gate: a
+ * finalized-but-unapplied codex shows no former designation at all.
+ *
+ * @param seedId `IStoaChainSeed.id` of the seed being asked about.
+ */
+export function isFormerMasterChainwebSeed(
+  seedId: string | undefined | null,
+  row: CodexMasterSeed | undefined | null,
+  progress: MigrationProgress | undefined | null
+): boolean {
+  return isDisplacedHolder(seedId, row?.formerChainwebSeedIds, row?.chainwebSeedId, progress);
+}
+
+/** The one copy of the former-holder rule the three predicates share, so the
+ *  account, Chainweb and ArWeave faces can never answer by different logic. */
 function isDisplacedHolder(
   id: string | undefined | null,
   history: readonly string[] | undefined,

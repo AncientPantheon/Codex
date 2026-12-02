@@ -273,3 +273,43 @@ describe("masterChainwebSeedName", () => {
     expect(masterChainwebSeedName(2, false, undefined)).toBe("Seed #3");
   });
 });
+
+// --------------------------------------------------------------------
+// The THREE-ARGUMENT contract of `masterChainwebSeedName`, pinned.
+//
+// Every production call site passes `(index, isPrime, storedName)`
+// POSITIONALLY and nothing else (`SeedWordsTab`, `StoaAccountsTab`, the
+// migration wizard x3, the playground). A codex that never ran the
+// eligibility wizard has no settled master to hand it, so this three-argument
+// form IS the never-migrated codex's naming rule and must answer exactly as
+// it always has - no new argument may change it by default.
+//
+// Pinned as a table rather than folded into the cases above so the whole
+// contract fails as one test if the default answer ever moves.
+// --------------------------------------------------------------------
+
+describe("masterChainwebSeedName with no options at all", () => {
+  it("answers exactly as it did before options existed", () => {
+    const cases: ReadonlyArray<readonly [number, boolean | undefined, string | undefined, string]> = [
+      // An explicitly-prime seed wears the master designation at ANY position.
+      [0, true, "Initial Seed", MASTER_CHAINWEB_SEED],
+      [3, true, "Initial Seed", MASTER_CHAINWEB_SEED],
+      [3, true, undefined, MASTER_CHAINWEB_SEED],
+      // Position 0 wears it too, however the flag reads - the owner's real
+      // codex has seeds whose flag predates the concept.
+      [0, undefined, "Initial Seed", MASTER_CHAINWEB_SEED],
+      [0, false, "Initial Seed", MASTER_CHAINWEB_SEED],
+      [0, undefined, undefined, MASTER_CHAINWEB_SEED],
+      // Everyone else reads their own stored name...
+      [1, false, "Ouronet Dispenser", "Ouronet Dispenser"],
+      [2, undefined, "Ouronet Dispenser", "Ouronet Dispenser"],
+      // ...or the numbered label, which is 1-BASED off the index.
+      [1, false, undefined, "Seed #2"],
+      [2, false, "", "Seed #3"],
+      [9, undefined, undefined, "Seed #10"],
+    ];
+    for (const [index, isPrime, storedName, expected] of cases) {
+      expect(masterChainwebSeedName(index, isPrime, storedName)).toBe(expected);
+    }
+  });
+});

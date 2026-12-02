@@ -14,11 +14,16 @@ import { Flame, ChevronDown, ChevronRight } from "lucide-react";
 import { InfoTooltip } from "../ui/InfoTooltip.js";
 import { formatEU } from "@stoachain/stoa-core/pact";
 import { AutonomicAmountInput } from "./inputs.js";
+import {
+  IGNIS_COST_UNREADABLE_SHORT,
+  IGNIS_COST_UNREADABLE_NOTE,
+} from "../debouncer/parseIgnisInfo.js";
 import { getIgnisBalance } from "../debouncer/monitoredReads.js";
 import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
 import { useWallet, useUiSetting } from "./seam.js";
+import { useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
 import type { IOuroAccount } from "../../types/entities.js";
-import { OURONET_CODEX_MASTER } from "@ancientpantheon/codex-core";
+import { OURONET_CODEX_MASTER, masterOuronetAccountName } from "@ancientpantheon/codex-core";
 
 // ── formatIgnisBalance ────────────────────────────────────────────────────────
 
@@ -78,6 +83,17 @@ export interface PatronZonePattern2Props {
   // IGNIS economics (from info function or mock)
   ignisCost: number;                        // e.g. 10.0
   virtualToggleActive: boolean;             // if false → show "Free" instead of amount
+  /**
+   * The INFO read HAS an IGNIS cost block, but under field names this build
+   * cannot parse (`readIgnisCost(...).status === "unreadable"`).
+   *
+   * Without this, the zone's own `!virtualToggleActive ? "Free" : amount`
+   * renders the word FREE for a renamed block: the cost reads 0, the toggle
+   * goes false, and the one line that tells the owner what they are about to
+   * pay says the operation is free. Optional and defaulting to `false`, so a
+   * caller that does not pass it behaves exactly as before.
+   */
+  ignisUnreadable?: boolean;
 
   // Balance (passed from parent who fetched it, null while loading)
   patronIgnisBalance: number | null;
@@ -100,6 +116,45 @@ const MODES: Array<{ key: "prime" | "resident" | "custom"; label: string }> = [
 function truncAddr(addr: string): string {
   if (addr.length <= 10) return addr;
   return addr.slice(0, 4) + "…" + addr.slice(-4);
+}
+
+/**
+ * The patron zone's display name for a codex account.
+ *
+ * Identity-first master naming: `masterOuronetAccountName` lets the SETTLED
+ * `codexMasterSeed.ouroAccountId` outrank the positional rule, which is the
+ * same helper the nine CFM modals' `displayAccountName` and the two ZBOM
+ * pickers already use — so one account can never read under two names across
+ * surfaces. Both label sites here were `codexAccounts.indexOf(acc) === 0`,
+ * which crowned the DISPLACED LEGACY PRIME on a migrated codex: once
+ * `useMasterPatronAccount` fixed WHICH account pays, this surface still told
+ * the owner the master's former name over the master's address. This is the
+ * one place that tells them who is about to pay for a mainnet transaction.
+ *
+ * The helper's own no-name fallback is "Account #N"; this zone has always
+ * shown a truncated address instead, so that is kept for an unnamed
+ * non-master. ONE helper for all THREE label sites — the patron rectangle, the
+ * Custom dropdown option, and the COLLAPSED Custom trigger — so no two of them
+ * can disagree about the same account. The trigger used to read the raw STORED
+ * name (`acc.name ?? acc.address.slice(0, 8)`, ellipsis and all), so picking a
+ * dropdown row labelled "Codex Ouronet Master" left the closed field reading
+ * "CodexPrime" for that very account. It takes the derived designation like
+ * every other DISPLAY surface: the one surface that must prefill the stored
+ * name is a RENAME DRAFT (see `OuronetAccountsTab`), and this field writes
+ * nothing.
+ */
+function patronDisplayName(
+  codexAccounts: readonly IOuroAccount[],
+  acc: IOuroAccount,
+  settledMasterAccountId: string | undefined,
+): string {
+  const name = masterOuronetAccountName(codexAccounts.indexOf(acc), acc.name, undefined, {
+    accountId: acc.id,
+    settledMasterAccountId,
+  });
+  return acc.name || name === OURONET_CODEX_MASTER
+    ? name
+    : acc.address.slice(0, 8) + "…";
 }
 
 // ── Part A — 3-way Patron Selector ───────────────────────────────────────────
@@ -131,11 +186,13 @@ function PatronSelector({
   const triggerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
+  const settledMasterAccountId = useSettledMasterAccountId();
+
   // Exclude unactivated accounts from Custom dropdown
   const activeAccounts = codexAccounts.filter((a) => a.isActive !== false);
 
   const getDisplayName = (a: IOuroAccount) =>
-    codexAccounts.indexOf(a) === 0 ? OURONET_CODEX_MASTER : a.name || a.address.slice(0, 8) + "…";
+    patronDisplayName(codexAccounts, a, settledMasterAccountId);
 
   const filtered = activeAccounts.filter(
     (a) =>
@@ -336,7 +393,7 @@ function PatronSelector({
             }}
           >
             {selectedCustomAccount
-              ? (selectedCustomAccount.name ?? selectedCustomAccount.address.slice(0, 8))
+              ? getDisplayName(selectedCustomAccount)
               : "Select Custom Patron"}
           </span>
           <ChevronDown className="h-3.5 w-3.5 flex-shrink-0" style={{ color: "#555" }} />
@@ -454,6 +511,7 @@ export function PatronZonePattern2({
   onSelectCustomAccount,
   ignisCost,
   virtualToggleActive,
+  ignisUnreadable = false,
   patronIgnisBalance,
   loading,
   autoSelectBestPatron = true,
@@ -536,19 +594,27 @@ export function PatronZonePattern2({
       : selectedCustomAccount;
 
   const patronAddress = patronAccount?.address ?? null;
+  const settledMasterAccountId = useSettledMasterAccountId();
   const patronName = patronAccount
-    ? (codexAccounts.indexOf(patronAccount) === 0
-        ? OURONET_CODEX_MASTER
-        : patronAccount.name || patronAccount.address.slice(0, 8) + "…")
+    ? patronDisplayName(codexAccounts, patronAccount, settledMasterAccountId)
     : "—";
+  // An unreadable cost cannot be afforded or not afforded — there is no figure
+  // to compare the balance against, so the affordability colouring is simply
+  // not claimed either way.
   const hasEnoughIgnis =
-    patronIgnisBalance !== null && patronIgnisBalance >= ignisCost;
+    !ignisUnreadable && patronIgnisBalance !== null && patronIgnisBalance >= ignisCost;
 
-  // Autonomic IGNIS display
-  const displayValue = !virtualToggleActive
+  // Autonomic IGNIS display. The unreadable branch comes FIRST: a cost block
+  // this build cannot parse must never fall through to "Free" (see the prop's
+  // doc) nor to a figure nobody read.
+  const displayValue = ignisUnreadable
+    ? IGNIS_COST_UNREADABLE_SHORT
+    : !virtualToggleActive
     ? "Free"
     : formatEU(String(ignisCost));
-  const valueColor = !virtualToggleActive
+  const valueColor = ignisUnreadable
+    ? "#c0392b"
+    : !virtualToggleActive
     ? "#888"
     : !hasEnoughIgnis
     ? "#c0392b"
@@ -559,7 +625,7 @@ export function PatronZonePattern2({
     ? "#f59e0b"
     : "#c0392b";
 
-  const tokenIcon = virtualToggleActive ? (
+  const tokenIcon = virtualToggleActive && !ignisUnreadable ? (
     <Flame className="h-3.5 w-3.5" style={{ color: ignisIconColor }} />
   ) : null;
 
@@ -620,6 +686,17 @@ export function PatronZonePattern2({
           valueColor={valueColor}
           tokenIcon={tokenIcon}
         />
+        {/* The diagnostic the SHORT form has no room for. A title, not a
+            banner: the screens that own an Execute button already say it in
+            full on the button itself. */}
+        {ignisUnreadable && (
+          <p
+            className="text-[10px] mt-1"
+            style={{ color: "#c0392b", fontStyle: "italic" }}
+          >
+            {IGNIS_COST_UNREADABLE_NOTE}
+          </p>
+        )}
       </div>
       </div>{/* close content wrapper */}
     </div>

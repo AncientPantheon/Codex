@@ -36,12 +36,12 @@ import type { IOuroAccount, IStoaChainSeed, IStoaChainWallet } from "../../types
 import { useGetKeypair } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
+import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
 import { toast } from "sonner";
 import { txPending } from "../toast/toastManager.js";
 import { getIgnisBalance, getStoaChainAccountGuard } from "../debouncer/monitoredReads.js";
 import { getRotateStoaChainInfoLive as getRotateStoaChainInfo } from "../ouroSelectorReads.js";
 import { rotateStoaChainPaymentKeyLive as rotateStoaChainPaymentKey } from "../rotatePaymentKeyLive.js";
-import { mayComeWithDeimal } from "@stoachain/stoa-core/pact";
 import { analyzeGuard, buildCodexPubSet, selectCapsSigningKey } from "@stoachain/stoa-core/guard";
 import { collectGuardSigners } from "../execute/rotateOps.js";
 import { publicKeyFromPrivateKey, publicKeyFromExtendedKey } from "@stoachain/stoa-core/signing";
@@ -49,10 +49,14 @@ import { RotateCw, Loader2 } from "lucide-react";
 import { ZbomLayout } from "../cfm/ZbomLayout.js";
 import { FunctionInfoZone } from "../cfm/FunctionInfoZone.js";
 import { PatronZonePattern2 } from "../cfm/PatronSpend.js";
+import {
+  readIgnisCost,
+  IGNIS_COST_UNREADABLE_BLOCKER,
+} from "../debouncer/parseIgnisInfo.js";
 import { SigningZone } from "../cfm/SigningZone.js";
 import { StringEntryInput } from "../cfm/inputs.js";
 import { Zone2Wrapper } from "../cfm/Zone2Wrapper.js";
-import { OURONET_CODEX_MASTER } from "@ancientpantheon/codex-core";
+import { OURONET_CODEX_MASTER, masterOuronetAccountName } from "@ancientpantheon/codex-core";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -64,11 +68,10 @@ function derivePubKey(privHex: string): string | null {
   } catch { return null; }
 }
 
-function toNum(v: any): number {
-  if (v === null || v === undefined) return 0;
-  const raw = mayComeWithDeimal(v);
-  return typeof raw === "number" ? raw : parseFloat(String(raw)) || 0;
-}
+// `toNum` used to live here: `toNum(undefined)` is 0, which is exactly how a
+// renamed `ignis-need` became a FREE operation. The IGNIS cost now comes from
+// `readIgnisCost`, whose figures are `null` — never 0 — when it did not read
+// them.
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -127,7 +130,13 @@ export default function RotatePaymentKeyModal({
   const [accountGuardLoaded, setAccountGuardLoaded] = useState(false);
 
   // ── Derived accounts ──
-  const primeAccount = accounts[0] ?? null;
+  // The "Prime" patron slot is the codex's Codex Ouronet Master, resolved by
+  // IDENTITY (settled `codexMasterSeed.ouroAccountId` → `isPrime` → position
+  // 0). It was `accounts[0]`, and on a SETTLED codex that is the DISPLACED
+  // LEGACY PRIME — so the wrong account paid the IGNIS and contributed the
+  // signing keys below. See `useMasterPatronAccount` for the full argument.
+  const primeAccount = useMasterPatronAccount(accounts);
+  const settledMasterAccountId = useSettledMasterAccountId();
 
   const patronAccount = useMemo<IOuroAccount | null>(() => {
     if (patronMode === "prime")    return primeAccount;
@@ -137,11 +146,29 @@ export default function RotatePaymentKeyModal({
 
   const displayAccountName = (acc: IOuroAccount | undefined | null): string => {
     if (!acc) return "—";
-    return accounts.indexOf(acc) === 0 ? OURONET_CODEX_MASTER : acc.name || acc.address?.slice(0, 20) + "…";
+    // Identity-first master naming — `masterOuronetAccountName` lets the
+    // SETTLED `codexMasterSeed.ouroAccountId` outrank the positional rule,
+    // the same helper the account rows and the ZBOM pickers already use, so
+    // one account can never read under two names across surfaces. This was
+    // `accounts.indexOf(acc) === 0`, which crowned the displaced legacy prime.
+    const name = masterOuronetAccountName(accounts.indexOf(acc), acc.name, undefined, {
+      accountId: acc.id, settledMasterAccountId,
+    });
+    // The helper's own no-name fallback is "Account #N"; this modal has always
+    // shown a truncated address instead, so keep that for an unnamed non-master.
+    return (acc.name || name === OURONET_CODEX_MASTER) ? name : acc.address?.slice(0, 20) + "…";
   };
 
   // ── Derived info values ──
-  const ignisCost          = toNum(infoData?.ignis?.["ignis-need"]);
+  // The IGNIS cost goes through the validating boundary rather than an
+  // optional chain. `toNum(undefined)` is 0, `IgnisCostDisplay`/the patron
+  // zone render 0 as the word "Free", and `(balance ?? 0) >= 0` is true for
+  // ANY balance — so a renamed `ClientIgnisCosts` would both misreport the
+  // cost and leave Execute enabled. Only a `readable` block becomes a figure;
+  // `unreadable` becomes words, and blocks Execute below.
+  const ignisRead = readIgnisCost(infoData);
+  const ignisUnreadable = ignisRead.status === "unreadable";
+  const ignisCost           = ignisRead.need ?? 0;
   const virtualToggleActive = ignisCost > 0;
   const hasEnoughIgnis     = (patronIgnisBalance ?? 0) >= ignisCost;
   const insufficientIgnis  = !hasEnoughIgnis && infoData !== null;
@@ -172,6 +199,11 @@ export default function RotatePaymentKeyModal({
     && accountAnalysis.satisfied
     && gasStationPub !== undefined
     && hasEnoughIgnis
+    // An IGNIS cost block we could not parse is NOT an affordable one:
+    // `hasEnoughIgnis` compares against a cost of 0 and passes for any
+    // balance, so without this term Rotate stays enabled on a figure nobody
+    // read. The button names the reason (see `content` below).
+    && !ignisUnreadable
     && !loadingInfo
     && infoData !== null;
 
@@ -312,9 +344,11 @@ export default function RotatePaymentKeyModal({
           canExecute,
           isProcessing,
           onClick: handleExecute,
-          bgColor: insufficientIgnis ? "#c0392b" : canExecute ? "#ceac5f" : "#262626",
-          textColor: insufficientIgnis ? "#fff" : canExecute ? "#0a0a0a" : "#555",
-          content: insufficientIgnis
+          bgColor: (insufficientIgnis || ignisUnreadable) ? "#c0392b" : canExecute ? "#ceac5f" : "#262626",
+          textColor: (insufficientIgnis || ignisUnreadable) ? "#fff" : canExecute ? "#0a0a0a" : "#555",
+          content: ignisUnreadable
+            ? IGNIS_COST_UNREADABLE_BLOCKER
+            : insufficientIgnis
             ? "Insufficient IGNIS"
             : <><RotateCw className="inline h-4 w-4 mr-1.5 align-text-bottom" />Rotate Payment Key</>,
           processingContent: <><Loader2 className="inline h-4 w-4 mr-2 animate-spin" />Processing…</>,
@@ -340,6 +374,7 @@ export default function RotatePaymentKeyModal({
           selectedCustomAccount={selectedCustomAccount}
           onSelectCustomAccount={setSelectedCustomAccount}
           ignisCost={ignisCost}
+          ignisUnreadable={ignisUnreadable}
           virtualToggleActive={virtualToggleActive}
           patronIgnisBalance={patronIgnisBalance}
           loading={loadingInfo}

@@ -41,7 +41,11 @@
  * is exactly the drift this module exists to end.
  */
 
-import { MASTER_CHAINWEB_SEED, OURONET_CODEX_MASTER } from "./masterNames.js";
+import {
+  FORMER_MASTER_CHAINWEB_SEED,
+  MASTER_CHAINWEB_SEED,
+  OURONET_CODEX_MASTER,
+} from "./masterNames.js";
 import { lockMatchesPosition, seedIsLocked } from "./masterKeyLocks.js";
 import type { MasterKeyLock, MasterKeyLockReason } from "./masterKeyLocks.js";
 
@@ -60,7 +64,10 @@ export type EntityLockReason =
   | "settled-master-account"    // codexMasterSeed.ouroAccountId
   | "codex-id-half"             // an APOLLO CodexID prime half
   | "arweave-encryption-upload" // hasEncryptedArweaveUpload === true
-  | "prime-chainweb-seed"       // IStoaChainSeed.isPrime    → CodexPrimeSeedProtectedError
+  | "prime-chainweb-seed"       // IStoaChainSeed.isPrime, or the settled
+                                //   codexMasterSeed.chainwebSeedId
+                                //                           → CodexPrimeSeedProtectedError
+  | "former-master-chainweb-seed" // the DISPLACED kickstart prime seed
   | MasterKeyLockReason         // "master-payment-key" | "master-guard-key", VERBATIM
   | "codex-guard-key"           // isCodexGuard
   | "retired-codex-guard-key"   // wasCodexGuard
@@ -189,13 +196,66 @@ export interface ChainwebSeedLockCandidate {
  * the first lock naming the seed, which is the one `deleteStoaChainSeed`'s
  * own `find` would report. Order follows the store: identity first, registry
  * second.
+ *
+ * ## Why the settled master id is a parameter (and why it is optional)
+ *
+ * `isPrime` is PROVENANCE — the flag on the seed that kickstarted the codex —
+ * so after an eligibility migration settles a DIFFERENT seed it names the
+ * DISPLACED holder, not the master. Deciding this face's identity from it
+ * alone produced both halves of one owner-visible defect: the displaced row,
+ * titled `FORMER_MASTER_CHAINWEB_SEED` by `masterChainwebSeedName`, got the
+ * live master's sentence; and the settled master — typically neither `isPrime`
+ * nor holding a registry lock — got no lock at all, which is how
+ * `deleteStoaChainSeed` (which reads this rule) left the funds-bearing master
+ * seed deletable.
+ *
+ * `settledMasterChainwebSeedId` is therefore the same input
+ * {@link arweaveSeedLock} already takes — one extra codex fact, passed
+ * positionally, the ArWeave-face twin of this very question. (Not
+ * {@link ouronetAccountLock}'s opts bag: that face needs TWO facts; one fact
+ * in a bag would be a third convention.) It is OPTIONAL so every call site
+ * that has not been threaded, and every never-migrated codex, reads the
+ * column it always has.
+ *
+ * TWO rules out of it, a UNION and never a swap — the displaced prime still
+ * holds every key ever derived from it, so losing a designation must not make
+ * it deletable:
+ *
+ *  - `settledMasterChainwebSeedId === seed.id` → the master. The SAME answer
+ *    `resolveMasterChainwebSeed(seeds, settledId)` gives whenever that id
+ *    names a live seed, which is the only case a REFUSAL may act on: the
+ *    resolver's other two branches (`isPrime`, then position 0) are display
+ *    fall-throughs for a codex with no settled id, and the store cannot
+ *    defend an insertion-ordered index — see {@link arweaveSeedLock}, *"a
+ *    display may guess; a refusal may not"*.
+ *  - `seed.isPrime === true` → still locked, but with ITS OWN reason once a
+ *    different seed is settled, so the medallion stops claiming a title the
+ *    row's own label denies.
+ *
+ * A caller rendering the DESIGNATION beside the medallion should pass the
+ * RESOLVED id (`resolveMasterChainwebSeed(seeds, settledId)?.id`, which
+ * `masterChainwebSeedName` is already fed), so a dangling settled id — a
+ * seed since deleted — puts the title and the medallion on the same row
+ * rather than titling the prime seed "Master" while the medallion calls it
+ * "Former". A STORE caller passes the raw id, as `deleteArweaveSeed` does:
+ * it must not let a resolver's positional fall-through decide a refusal, and
+ * both answers refuse anyway — only the words differ.
  */
 export function chainwebSeedLock(
   seed: ChainwebSeedLockCandidate | undefined | null,
-  locks: readonly MasterKeyLock[] | undefined
+  locks: readonly MasterKeyLock[] | undefined,
+  settledMasterChainwebSeedId?: string | undefined | null
 ): EntityLock | null {
   if (!seed) return null;
-  if (seed.isPrime === true) return primeChainwebSeedLock();
+  // A falsy settled id counts as NOT SETTLED: a half-written row is not an
+  // identity (`arweaveSeedLock`'s own rule, kept verbatim).
+  const settled = !!settledMasterChainwebSeedId && settledMasterChainwebSeedId === seed.id;
+  if (settled) return primeChainwebSeedLock();
+  if (seed.isPrime === true) {
+    return settledMasterChainwebSeedId
+      ? formerMasterChainwebSeedLock()
+      : primeChainwebSeedLock();
+  }
   if (!seedIsLocked(locks, seed.id)) return null;
   const held = locks?.find((l) => l.seedId === seed.id);
   return held ? masterKeyLock(held.reason, "seed") : null;
@@ -259,6 +319,20 @@ function primeChainwebSeedLock(position?: number): EntityLock {
     position === undefined
       ? `This seed is your codex's ${MASTER_CHAINWEB_SEED} and cannot be deleted.`
       : `Key #${String(position)} of your codex's ${MASTER_CHAINWEB_SEED} cannot be removed.`
+  );
+}
+
+/** The DISPLACED kickstart prime's refusal. A separate sentence, and a
+ *  separate reason, because the row it renders on is titled
+ *  {@link FORMER_MASTER_CHAINWEB_SEED} — the live master's sentence there
+ *  contradicted the row's own label. It names no remedy on purpose: unlike a
+ *  master-key lock there is nothing to release, the history is append-only
+ *  and the keys derived from this seed are permanent. */
+function formerMasterChainwebSeedLock(): EntityLock {
+  return lock(
+    "former-master-chainweb-seed",
+    `This seed is your codex's ${FORMER_MASTER_CHAINWEB_SEED}. It still holds ` +
+      `every key ever derived from it, so it cannot be deleted.`
   );
 }
 

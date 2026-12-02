@@ -59,6 +59,7 @@ import { ZbomModalFrame } from "../ui/ZbomModalFrame.js";
 import { InfoTooltip } from "../ui/InfoTooltip.js";
 import { useGetKeypair } from "../../hooks/index.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
+import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
 import { txPending } from "../toast/toastManager.js";
 import { Tag, Loader2, AlertTriangle, Trash2 } from "lucide-react";
 import { getIgnisBalance, getStoaChainAccountGuard } from "../debouncer/monitoredReads.js";
@@ -87,13 +88,19 @@ import { StoicTagDisplay } from "@ancientpantheon/codex-ui/ui";
 import { filterToDalosGlyphs, MAX_STOIC_TAG_GLYPHS } from "../../ui/internal/dalosGlyphs.js";
 import { useSignTransaction } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
-import { OURONET_CODEX_MASTER } from "@ancientpantheon/codex-core";
+import {
+  readStoaCost,
+  readIgnisCost,
+  STOA_COST_UNREADABLE_SHORT,
+  STOA_COST_UNREADABLE_BLOCKER,
+  IGNIS_COST_UNREADABLE_BLOCKER,
+} from "../debouncer/parseIgnisInfo.js";
+import { OURONET_CODEX_MASTER, masterOuronetAccountName } from "@ancientpantheon/codex-core";
 
-function toNum(v: any): number {
-  if (v === null || v === undefined) return 0;
-  const raw = mayComeWithDeimal(v);
-  return typeof raw === "number" ? raw : parseFloat(String(raw)) || 0;
-}
+// `toNum` used to live here: `toNum(undefined)` is 0, which is exactly how a
+// renamed `ignis-need` became a FREE operation. The IGNIS cost now comes from
+// `readIgnisCost`, whose figures are `null` — never 0 — when it did not read
+// them.
 
 type PatronMode = "prime" | "resident" | "custom";
 
@@ -170,7 +177,13 @@ export default function RegisterStoicTagModal({
     impossibleViaZbom: false,
   });
 
-  const primeAccount = accounts[0] ?? null;
+  // The "Prime" patron slot is the codex's Codex Ouronet Master, resolved by
+  // IDENTITY (settled `codexMasterSeed.ouroAccountId` → `isPrime` → position
+  // 0). It was `accounts[0]`, and on a SETTLED codex that is the DISPLACED
+  // LEGACY PRIME — so the wrong account paid the IGNIS and contributed the
+  // signing keys below. See `useMasterPatronAccount` for the full argument.
+  const primeAccount = useMasterPatronAccount(accounts);
+  const settledMasterAccountId = useSettledMasterAccountId();
   const patronAccount = useMemo<IOuroAccount | null>(() => {
     if (patronMode === "prime")    return primeAccount;
     if (patronMode === "resident") return account;
@@ -317,9 +330,25 @@ export default function RegisterStoicTagModal({
   // ── Derived cost / split (ALL from INFO — discount applied on chain) ──
   const info = fullInfo?.info ?? null;
   const receivers: string[] = fullInfo?.receivers ?? [];
-  const amounts: any[] = info?.kadena?.["kadena-split"] ?? [];
-  const stoaCost = toNum(info?.kadena?.["kadena-full"]);
-  const ignisCost = toNum(info?.ignis?.["ignis-need"]);
+  // The STOA cost + split go through the validating boundary, not an optional
+  // chain. `toNum(undefined)` is 0 and `?? []` is an empty split, so an
+  // upstream field rename used to render this operation as costing 0 STOA —
+  // a figure a user can act on. `readStoaCost` yields a figure ONLY for a
+  // conformant `ClientStoaCosts` block; a present-but-renamed one yields
+  // `unreadable`, which becomes words here and blocks Execute below.
+  const stoaRead = readStoaCost(info);
+  const stoaUnreadable = stoaRead.status === "unreadable";
+  const amounts: any[] = stoaRead.splitRaw;
+  const stoaCost = stoaRead.full ?? 0;
+  // The IGNIS cost goes through the validating boundary rather than an
+  // optional chain. `toNum(undefined)` is 0, `IgnisCostDisplay`/the patron
+  // zone render 0 as the word "Free", and `(balance ?? 0) >= 0` is true for
+  // ANY balance — so a renamed `ClientIgnisCosts` would both misreport the
+  // cost and leave Execute enabled. Only a `readable` block becomes a figure;
+  // `unreadable` becomes words, and blocks Execute below.
+  const ignisRead = readIgnisCost(info);
+  const ignisUnreadable = ignisRead.status === "unreadable";
+  const ignisCost = ignisRead.need ?? 0;
   const virtualToggleActive = ignisCost > 0;
   const insufficientIgnis = ignisCost > 0 && (patronIgnisBalance ?? 0) < ignisCost;
 
@@ -355,6 +384,10 @@ export default function RegisterStoicTagModal({
     if (isProcessing)                                   return null;
     if (glyphCount === 0)                               return "Enter a StoicTag";
     if (loadingInfo || info === null)                   return "Loading function info…";
+    // A cost block IS present but unparseable. Refusing to sign beats
+    // signing a transfer whose amounts we had to guess at.
+    if (stoaUnreadable)                                 return STOA_COST_UNREADABLE_BLOCKER;
+    if (ignisUnreadable)                                return IGNIS_COST_UNREADABLE_BLOCKER;
     if (!patronAccount)                                 return "Pick a patron";
     if (!patronGuardLoaded)                              return "Resolving patron guard…";
     if (!resolvedPatronGuard?.keys?.length)              return "Patron guard unavailable";
@@ -434,7 +467,7 @@ export default function RegisterStoicTagModal({
               w(`${STOACHAIN_NAMESPACE}.DALOS.GAS_PAYER`, "", { int: 0 }, { decimal: "0.0" }),
             ])
             // Patron's payment key: one coin.TRANSFER per protocol split receiver
-            // (amounts are the on-chain, discount-applied kadena-split).
+            // (amounts are the on-chain, discount-applied stoa-split).
             .addSigner(paymentKP.publicKey, (w: any) =>
               receivers.map((receiver, i) =>
                 w("coin.TRANSFER", paymentKeyAddr, receiver, { decimal: String(mayComeWithDeimal(amounts[i])) }),
@@ -463,7 +496,17 @@ export default function RegisterStoicTagModal({
 
   if (!open) return null;
 
-  const displayAccountName = accounts.indexOf(account) === 0 ? OURONET_CODEX_MASTER : account.name || account.address?.slice(0, 20) + "…";
+  // Identity-first master naming — see `masterOuronetAccountName`. Was
+  // `accounts.indexOf(account) === 0`, which crowned the displaced legacy
+  // prime on every settled codex. The "Account #N" fallback the helper would
+  // otherwise give an unnamed account is replaced by this modal's own
+  // truncated-address fallback.
+  const resolvedAccountName = masterOuronetAccountName(accounts.indexOf(account), account.name, undefined, {
+    accountId: account.id, settledMasterAccountId,
+  });
+  const displayAccountName = (account.name || resolvedAccountName === OURONET_CODEX_MASTER)
+    ? resolvedAccountName
+    : account.address?.slice(0, 20) + "…";
 
   return (
     <ZbomModalFrame onClose={onClose} width={720}>
@@ -513,6 +556,7 @@ export default function RegisterStoicTagModal({
           selectedCustomAccount={selectedCustomAccount}
           onSelectCustomAccount={setSelectedCustomAccount}
           ignisCost={ignisCost}
+          ignisUnreadable={ignisUnreadable}
           virtualToggleActive={virtualToggleActive}
           patronIgnisBalance={patronIgnisBalance}
           loading={loadingInfo}
@@ -571,7 +615,11 @@ export default function RegisterStoicTagModal({
               <div className="flex items-center justify-between rounded-lg border p-2.5" style={{ borderColor: "#16a34a30", backgroundColor: "#08120c" }}>
                 <span className="text-xs" style={{ color: "#888" }}>Cost (native STOA, Elite-tier discounted):</span>
                 <span className="text-sm font-bold font-mono" style={{ color: insufficientStoa ? "#c0392b" : "#4ade80" }}>
-                  {loadingInfo || info === null ? "…" : `${stoaCost} STOA`}
+                  {loadingInfo || info === null
+                    ? "…"
+                    : stoaUnreadable
+                      ? STOA_COST_UNREADABLE_SHORT
+                      : `${stoaCost} STOA`}
                 </span>
               </div>
               {/* Payment key */}

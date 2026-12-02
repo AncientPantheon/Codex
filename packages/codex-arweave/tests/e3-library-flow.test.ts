@@ -98,6 +98,7 @@ import {
   openUrl,
   backupCodexToLibrary,
   deriveRsaKeypairAtPin,
+  pinToKeygenPosition,
   // T5 (`codex-backup-envelope-encryption`): the restore-side counterpart.
   restoreCodexFromBackupEnvelope,
   determineBackupSourceRouting,
@@ -987,6 +988,23 @@ describe("E3 flow — backupCodexToLibrary dual-key envelope (T3, codex-backup-e
  * The PIN-shape-validation and no-PIN-non-regression describes below spend
  * ZERO real keygen calls (validation must reject before any keygen is
  * attempted; the no-PIN path never touches the PIN machinery at all).
+ *
+ * BUDGET UPDATE — `backupCodexToLibrary`'s pre-post round-trip self-check
+ * (`tests/backup-envelope-self-check.test.ts`) restores the finished
+ * envelope through the REAL `restoreCodexFromBackupEnvelope` before posting,
+ * once per wrap source. For a PIN'd source that means the keypair is
+ * re-derived a SECOND time, from the PIN, inside the backup call — so each
+ * PIN'd backup below now costs TWO real keygen calls instead of one (7 calls
+ * total across this describe). That second derivation is the whole point and
+ * is deliberately not short-circuited by reusing the already-derived primes:
+ * "this PIN re-derives the keypair that opens this blob" is the single
+ * property a PIN'd backup stakes everything on, it is unverifiable any other
+ * way, and a backup posted without it could be permanently unopenable. The
+ * two `it`s below therefore carry a 90s timeout rather than 30s: in
+ * ISOLATION a PIN'd backup measures ~12s, but under this package's
+ * full-suite parallelism (71+ files, every one of them contending for CPU)
+ * two real RSA-4096 keygens exceeded the old 30s ceiling — a timing property
+ * of the work, not a defect in it.
  */
 describe("E3 flow — Arweave-PIN wrap path (T4, codex-backup-envelope-encryption)", () => {
   /** Mirrors the T3 describe block's own fixtures above (duplicated per this
@@ -1104,7 +1122,7 @@ describe("E3 flow — Arweave-PIN wrap path (T4, codex-backup-envelope-encryptio
         );
         expect(present.map((t) => t.name).sort()).toEqual([...allWrapTagNames].sort());
       },
-      30_000,
+      90_000,
     );
 
     it(
@@ -1133,7 +1151,7 @@ describe("E3 flow — Arweave-PIN wrap path (T4, codex-backup-envelope-encryptio
         expect(tags.find((t) => t.name === TAG_CODEX_BACKUP_IDEK_MASTERSEED_PIN)).toBeUndefined();
         expect(tags.find((t) => t.name === TAG_CODEX_BACKUP_EDEK_MASTERSEED_PIN)).toBeUndefined();
       },
-      30_000,
+      90_000,
     );
   });
 
@@ -1154,7 +1172,10 @@ describe("E3 flow — Arweave-PIN wrap path (T4, codex-backup-envelope-encryptio
         pinKeygenWorkerFactory: makeRealPinWorkerFactory(),
       });
       postedTags = (result as { tags: Tag[] }).tags;
-    }, 30_000);
+      // 90s, not 30s: a PIN'd backup now runs TWO real RSA-4096 keygens
+      // (wrap, then the pre-post self-check's own re-derivation from the
+      // PIN) — see this describe's parent doc comment's BUDGET UPDATE.
+    }, 90_000);
 
     it(
       "the CORRECT PIN re-derives the SAME keypair: its p/q unwrap the real posted IDEK/EDEK, and the unwrapped IDEK/EDEK genuinely decrypt (not just byte-compare) a probe each encrypted",
@@ -1271,6 +1292,44 @@ describe("E3 flow — Arweave-PIN wrap path (T4, codex-backup-envelope-encryptio
         TAG_CODEX_BACKUP_IDEK_STANDARDAPOLLO_PIN,
         TAG_CODEX_BACKUP_EDEK_STANDARDAPOLLO_PIN,
       ].forEach((name) => expect(tags.find((t) => t.name === name)).toBeUndefined());
+    });
+  });
+
+  describe("pinToKeygenPosition — never lands on position 0 or 1 (T1, permaweb-pin-protection)", () => {
+    it("never returns 0 or 1 for any PIN, including ones that would have collided under the old +1-only formula", () => {
+      const pins = [
+        "000000",
+        "0000001",
+        "4294967295",
+        "8589934590",
+        "999999999999999",
+        "123456",
+        "100000",
+      ];
+
+      for (const pin of pins) {
+        const position = pinToKeygenPosition(pin);
+        expect(position).not.toBe(0);
+        expect(position).not.toBe(1);
+      }
+    });
+
+    it("always returns a position within the keygen primitive's [2, 0xffffffff] range", () => {
+      const pins = [
+        "000000",
+        "0000001",
+        "4294967295",
+        "8589934590",
+        "999999999999999",
+        "123456",
+        "100000",
+      ];
+
+      for (const pin of pins) {
+        const position = pinToKeygenPosition(pin);
+        expect(position).toBeGreaterThanOrEqual(2);
+        expect(position).toBeLessThanOrEqual(0xffffffff);
+      }
     });
   });
 });
@@ -1503,7 +1562,8 @@ describe("E3 flow — restoreCodexFromBackupEnvelope (T5, codex-backup-envelope-
       });
       tags = (result as { tags: Tag[] }).tags;
       opaqueBlob = postedOpaqueBlob(calls);
-    }, 30_000);
+      // 90s, not 30s — same reason as the sibling PIN'd `beforeAll` above.
+    }, 90_000);
 
     it(
       "restoring the PIN'd Master Seed source with the CORRECT PIN succeeds, and reaches the SAME plaintext as restoring the same upload's un-PIN'd Standard Apollo default source",

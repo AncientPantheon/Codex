@@ -34,6 +34,12 @@ export type {
 // ----- composition flows + rebuild-from-chain (E-07 / E-08) -----
 
 export { uploadAndTrack, backupCodexToLibrary, pollStatus, openUrl } from "./flow.js";
+// The pre-post round-trip self-check's own refusal error: a caller (the
+// backup button's catch -> error UI) can distinguish "this envelope would not
+// have restored, so nothing was posted" from an ordinary upload/network
+// failure, which are genuinely different situations for a user to act on.
+export { BackupEnvelopeSelfCheckError } from "./flow.js";
+export type { BackupFeeCapQuote } from "./flow.js";
 
 // ----- RESTORE. Built and unit-tested since the dual-key envelope landed,
 // but exported from nothing and called by nothing, which made it

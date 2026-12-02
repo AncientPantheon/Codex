@@ -9,6 +9,7 @@ import {
   recordFormerMasterIds,
   isFormerMasterAccount,
   isFormerMasterArweaveSeed,
+  isFormerMasterChainwebSeed,
   isLegacyPrimeAccount,
 } from "../src/codex/masterSeed.js";
 import type { CodexMasterSeed } from "../src/codex/masterSeed.js";
@@ -26,6 +27,7 @@ const full: Required<CodexMasterSeed> = {
   arweaveSeedId: "arw-1",
   establishedAt: "2026-10-28T10:00:00.000Z",
   formerOuroAccountIds: ["ouro-0"],
+  formerChainwebSeedIds: ["seed-0"],
   formerArweaveSeedIds: ["arw-0"],
   legacyPrimeOuroAccountId: "ouro-0",
 };
@@ -70,6 +72,7 @@ describe("the row carries linkage ONLY", () => {
         "chainwebSeedId",
         "establishedAt",
         "formerArweaveSeedIds",
+        "formerChainwebSeedIds",
         "formerOuroAccountIds",
         "legacyPrimeOuroAccountId",
         "ouroAccountId",
@@ -171,6 +174,55 @@ describe("recordFormerMasterIds", () => {
     // keeps the no-op path provably allocation-free and side-effect-free.
     const next = { ...settled };
     expect(recordFormerMasterIds(settled, next)).toBe(next);
+  });
+
+  it("appends the outgoing Chainweb seed id on a seed handover", () => {
+    // The Chainweb face was the ONE face with no former-holder history, so a
+    // displaced master seed could not read "Former Master Chainweb Seed" even
+    // in principle - nothing recorded that it had ever held the role.
+    const handover = recordFormerMasterIds(settled, { ...settled, chainwebSeedId: "seed-2" });
+    expect(handover.formerChainwebSeedIds).toEqual(["seed-1"]);
+    expect(handover.chainwebSeedId).toBe("seed-2");
+  });
+
+  it("never records the seed that is CURRENTLY the master as a former one", () => {
+    // Only the OUTGOING id is a former holder. A first-ever settlement and a
+    // re-save of the same row both displaced nobody; recording the incoming
+    // id would make the live master read as its own predecessor.
+    expect(recordFormerMasterIds(undefined, settled).formerChainwebSeedIds).toBeUndefined();
+    expect("formerChainwebSeedIds" in recordFormerMasterIds(undefined, settled)).toBe(false);
+    const resaved = recordFormerMasterIds(settled, { ...settled });
+    expect(resaved.formerChainwebSeedIds).toBeUndefined();
+    const handover = recordFormerMasterIds(settled, { ...settled, chainwebSeedId: "seed-2" });
+    expect(handover.formerChainwebSeedIds).not.toContain("seed-2");
+  });
+
+  it("does not duplicate a Chainweb seed id already in the history", () => {
+    // Same append-and-dedupe rule as the other two faces, because it is the
+    // same `appendDisplaced` - handing the role back and forth must not grow
+    // the list without bound.
+    const toB = recordFormerMasterIds(settled, { ...settled, chainwebSeedId: "seed-2" });
+    const backToA = recordFormerMasterIds(toB, { ...toB, chainwebSeedId: "seed-1" });
+    expect(backToA.formerChainwebSeedIds).toEqual(["seed-1", "seed-2"]);
+    const toBAgain = recordFormerMasterIds(backToA, { ...backToA, chainwebSeedId: "seed-2" });
+    expect(toBAgain.formerChainwebSeedIds).toEqual(["seed-1", "seed-2"]);
+  });
+
+  it("keeps the Chainweb history separate from the other two faces", () => {
+    // The three faces move at different moments. An account handover that
+    // touched the seed history would make a seed that never moved read as
+    // "Former Master Chainweb Seed".
+    const accountMoved = recordFormerMasterIds(settled, { ...settled, ouroAccountId: "ouro-2" });
+    expect(accountMoved.formerChainwebSeedIds).toBeUndefined();
+    const seedMoved = recordFormerMasterIds(settled, { ...settled, chainwebSeedId: "seed-2" });
+    expect(seedMoved.formerOuroAccountIds).toBeUndefined();
+    expect(seedMoved.formerArweaveSeedIds).toBeUndefined();
+  });
+
+  it("carries a Chainweb history the caller already supplied, and appends to it", () => {
+    const imported: CodexMasterSeed = { ...settled, formerChainwebSeedIds: ["seed-0"] };
+    const moved2 = recordFormerMasterIds(imported, { ...imported, chainwebSeedId: "seed-2" });
+    expect(moved2.formerChainwebSeedIds).toEqual(["seed-0", "seed-1"]);
   });
 
   it("carries a history the caller already supplied, and appends to it", () => {
@@ -287,8 +339,10 @@ const UNSEALED: MigrationProgress = {
 const moved: CodexMasterSeed = {
   ...settled,
   ouroAccountId: "ouro-2",
+  chainwebSeedId: "seed-2",
   arweaveSeedId: "arw-2",
   formerOuroAccountIds: ["ouro-1"],
+  formerChainwebSeedIds: ["seed-1"],
   formerArweaveSeedIds: ["arw-1"],
   legacyPrimeOuroAccountId: "ouro-legacy",
 };
@@ -371,6 +425,57 @@ describe("isFormerMasterArweaveSeed", () => {
   });
 });
 
+describe("isFormerMasterChainwebSeed", () => {
+  it("is true for the displaced seed on a SEALED codex", () => {
+    expect(isFormerMasterChainwebSeed("seed-1", moved, SEALED)).toBe(true);
+  });
+
+  it("is false for the CURRENT master seed, even when its id is in the history", () => {
+    // The role can come back. The history is append-only, so without this
+    // the master seed would read as both the master and its own predecessor.
+    const returned: CodexMasterSeed = {
+      ...moved,
+      chainwebSeedId: "seed-1",
+      formerChainwebSeedIds: ["seed-1", "seed-2"],
+    };
+    expect(isFormerMasterChainwebSeed("seed-1", returned, SEALED)).toBe(false);
+    expect(isFormerMasterChainwebSeed("seed-2", returned, SEALED)).toBe(true);
+  });
+
+  it("is false for a seed that never held the role", () => {
+    expect(isFormerMasterChainwebSeed("seed-9", moved, SEALED)).toBe(false);
+  });
+
+  it("is false on a finalized-but-UNAPPLIED codex", () => {
+    // The row exists the moment finalize writes it, and finalize is
+    // re-writable while unsealed; Apply is the lock-in.
+    expect(isFormerMasterChainwebSeed("seed-1", moved, UNSEALED)).toBe(false);
+    expect(isFormerMasterChainwebSeed("seed-1", moved, undefined)).toBe(false);
+    expect(isFormerMasterChainwebSeed("seed-1", moved, null)).toBe(false);
+  });
+
+  it("is false on a codex with no master row at all", () => {
+    expect(isFormerMasterChainwebSeed("seed-1", undefined, SEALED)).toBe(false);
+    expect(isFormerMasterChainwebSeed("seed-1", null, SEALED)).toBe(false);
+  });
+
+  it("is false for an absent or empty id rather than matching an empty history entry", () => {
+    const withBlank = { ...moved, formerChainwebSeedIds: [""] };
+    expect(isFormerMasterChainwebSeed("", withBlank, SEALED)).toBe(false);
+    expect(isFormerMasterChainwebSeed(undefined, withBlank, SEALED)).toBe(false);
+    expect(isFormerMasterChainwebSeed(null, withBlank, SEALED)).toBe(false);
+  });
+
+  it("does not read the account or ArWeave histories", () => {
+    // Three ids, three faces, one row: a predicate that read the wrong list
+    // would hand a seed designation to an account and vice versa.
+    expect(isFormerMasterChainwebSeed("ouro-1", moved, SEALED)).toBe(false);
+    expect(isFormerMasterChainwebSeed("arw-1", moved, SEALED)).toBe(false);
+    expect(isFormerMasterAccount("seed-1", moved, SEALED)).toBe(false);
+    expect(isFormerMasterArweaveSeed("seed-1", moved, SEALED)).toBe(false);
+  });
+});
+
 describe("isLegacyPrimeAccount", () => {
   it("is true for the recorded legacy prime on a SEALED codex", () => {
     expect(isLegacyPrimeAccount("ouro-legacy", moved, SEALED)).toBe(true);
@@ -445,6 +550,7 @@ describe("the history travels in the codex EXPORT", () => {
     expect(parsed.codexMasterSeed).toEqual(moved);
     expect(parsed.codexMasterSeed?.formerOuroAccountIds).toEqual(["ouro-1"]);
     expect(parsed.codexMasterSeed?.formerArweaveSeedIds).toEqual(["arw-1"]);
+    expect(parsed.codexMasterSeed?.formerChainwebSeedIds).toEqual(["seed-1"]);
     // The write-once legacy prime id rides the same passthrough. It is the
     // ONLY record of which account was the codex's CodexPrime — the
     // promotion destroyed every other trace — so losing it on export would

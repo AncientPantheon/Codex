@@ -5,7 +5,9 @@
  * for ONE extra input — `sovereign` — an existing Standard (Ѻ.) Ouronet account
  * that holds the new Smart account's sovereignty. On-chain that maps to the
  * extra positional arg in `C_DeploySmartAccount`
- * (`<account> <guard> <kadena> <sovereign> <public>`). Signers/caps/keyset are
+ * (`<account> <guard> <stoa> <sovereign> <public>` — `C_DeploySmartAccount
+ * (executor:string guard:guard stoa:string sovereign:string public:string)`,
+ * `01_DALOS.pact:367, :2120`). Signers/caps/keyset are
  * the same as Standard (per the on-chain contract).
  *
  * Patronless function — no Patron zone.
@@ -15,14 +17,14 @@
  *   1 — Function Inputs:
  *         INPUT I   <account:string>   → StringEntryInput autonomous ALWAYS
  *         INPUT II  <guard:guard>      → GuardEntryInput autonomous (auto ON) / free (auto OFF)
- *         INPUT III <kadena:string>    → StringEntryInput autonomous (auto ON) / free (auto OFF)
+ *         INPUT III <stoa:string>      → StringEntryInput autonomous (auto ON) / free (auto OFF)
  *         INPUT IV  <sovereign:string> → StringEntryInput autonomous (auto ON: first Ѻ. account) / free (auto OFF)
  *         INPUT V   <public:string>    → StringEntryInput autonomous ALWAYS
  *   2 — Signing        → inline (CodexPrime Key #0 dual role)
  *   3 — Actions        → Activate
  *
  * Driven by `useCFMStrategy().execute` — gas-payer key carries
- * `GAS_PAYER` + N `coin.TRANSFER` (one per kadena-split receiver); the
+ * `GAS_PAYER` + N `coin.TRANSFER` (one per stoa-split receiver); the
  * new account's keyset guard signs pure. The keyset is also handed to
  * the Pact code via the "ks" data slot.
  */
@@ -55,8 +57,12 @@ import { FunctionInfoZone } from "../cfm/FunctionInfoZone.js";
 import { Zone2Wrapper } from "../cfm/Zone2Wrapper.js";
 import { StringEntryInput, GuardEntryInput, type GuardChangeValue } from "../cfm/inputs.js";
 import { publicKeyFromPrivateKey, publicKeyFromExtendedKey } from "@stoachain/stoa-core/signing";
-import { useSignTransaction } from "../../hooks/index.js";
+import { useCodex, useSignTransaction } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
+import {
+  readStoaCost,
+  STOA_COST_UNREADABLE_NOTE,
+} from "../debouncer/parseIgnisInfo.js";
 import { buildDeploySmartAccountPactCode } from "@ouronet/ouronet-core/pact";
 import { Pact } from "@stoachain/kadena-stoic-legacy/client";
 import {
@@ -64,7 +70,7 @@ import {
   STOA_AUTONOMIC_OURONETGASSTATION,
 } from "@ouronet/ouronet-core/constants";
 import { KADENA_CHAIN_ID as STOACHAIN_CHAIN_ID, KADENA_NETWORK as STOACHAIN_NETWORK } from "@stoachain/stoa-core/constants";
-import { OURONET_CODEX_MASTER } from "@ancientpantheon/codex-core";
+import { OURONET_CODEX_MASTER, resolveMasterChainwebSeed } from "@ancientpantheon/codex-core";
 
 // ─── Zone tokens ──────────────────────────────────────────────────────────────
 
@@ -191,6 +197,9 @@ export default function ActivateSmartAccountModal({
   // code's (read-keyset "ks") via addData on the build closure.
   const { execute } = useSignTransaction();
   const ensureCodexUnlocked = useEnsureCodexUnlocked();
+  // The settled Codex Master Seed row — `undefined` on a codex that never ran
+  // the eligibility wizard, which the resolver below treats as NOT SETTLED.
+  const { codexMasterSeed } = useCodex();
 
   // ── Zone defaults (consumer uiSettings via seam) ──
   const zone3DefaultOpen = useUiSetting("zbomZone3", false);
@@ -219,8 +228,19 @@ export default function ActivateSmartAccountModal({
   const [manualKeys,         setManualKeys]         = useState<Record<string, string>>({});
   const [resolvedManualKeys, setResolvedManualKeys] = useState<Record<string, string>>({});
 
-  // ── CodexPrime key (gas-payer only) ──
-  const primeKey0 = useMemo(() => kadenaSeeds[0]?.accounts?.[0]?.publicKey ?? "", [kadenaSeeds]);
+  // ── Master Chainweb Seed keys ──
+  // WHICH seed these come from is an IDENTITY question, not a position one.
+  // This read was `kadenaSeeds[0]`, and on a SETTLED (migrated) codex the
+  // first seed is the DISPLACED legacy one — so a brand-new account was
+  // paid for with a key from the wrong seed. Resolved through
+  // `resolveMasterChainwebSeed` (settled `codexMasterSeed.chainwebSeedId` →
+  // `isPrime` → position 0), whose position-0 fallback leaves a codex that
+  // never migrated behaving exactly as before.
+  const masterChainwebSeed = useMemo(
+    () => resolveMasterChainwebSeed<IStoaChainSeed>(kadenaSeeds, codexMasterSeed?.chainwebSeedId),
+    [kadenaSeeds, codexMasterSeed?.chainwebSeedId],
+  );
+  const primeKey0 = useMemo(() => masterChainwebSeed?.accounts?.[0]?.publicKey ?? "", [masterChainwebSeed]);
 
   // ── Effective values (all manual) ──
   const effectiveGuardKeys  = guardValue?.mode === "define" ? guardValue.keys : guardValue?.mode === "existing" ? guardValue.resolvedKeys : [];
@@ -238,9 +258,18 @@ export default function ActivateSmartAccountModal({
       .then(r => { setFullInfo(r); setLoadingInfo(false); });
   }, [open, ouroAccount?.address]);
 
-  const stoaChainNeed = fullInfo?.info?.kadena?.["kadena-full"] ?? 0;
+  // The STOA cost + split go through the validating boundary, not an optional
+  // chain. The old `?? 0` / `?? []` meant an upstream field rename made this
+  // screen claim the spawn needed 0 STOA and show no TRANSFER legs — with
+  // `canExecute` untouched, so Activate stayed enabled and the user could
+  // sign it. `readStoaCost` yields a figure ONLY for a conformant
+  // `ClientStoaCosts`; a present-but-renamed one is `unreadable`, which shows
+  // an honest banner and blocks Activate below.
+  const stoaRead = readStoaCost(fullInfo?.info);
+  const stoaUnreadable = stoaRead.status === "unreadable";
+  const stoaChainNeed = stoaRead.full ?? 0;
   const receivers  = fullInfo?.receivers ?? [];
-  const amounts    = fullInfo?.info?.kadena?.["kadena-split"] ?? [];
+  const amounts    = stoaRead.splitRaw;
 
   const stoaChainBalance = parseFloat(effectiveStoaChain?.balance ?? "0");
   const hasEnoughStoa = stoaChainBalance >= stoaChainNeed;
@@ -274,6 +303,8 @@ export default function ActivateSmartAccountModal({
   // ── canExecute ──
   const canExecute = useMemo(() => {
     if (isProcessing || loadingInfo) return false;
+    // We do not sign a payment whose amounts we could not read.
+    if (stoaUnreadable) return false;
     if (!effectiveStoaChainAddr) return false;
     if (stoaChainNeed > 0 && !hasEnoughStoa) return false;
     if (!guardValue) return false;
@@ -282,7 +313,7 @@ export default function ActivateSmartAccountModal({
     // account — the chain rejects Σ.→Σ.
     if (!effectiveSovereign || sovereignIsSmart) return false;
     return true;
-  }, [isProcessing, loadingInfo, effectiveStoaChainAddr, stoaChainNeed, hasEnoughStoa,
+  }, [isProcessing, loadingInfo, stoaUnreadable, effectiveStoaChainAddr, stoaChainNeed, hasEnoughStoa,
       guardValue, effectiveGuardKeys.length, effectiveSovereign, sovereignIsSmart]);
 
   // ── Reset ──
@@ -313,7 +344,7 @@ export default function ActivateSmartAccountModal({
   //         <account> (read-keyset "ks") <kadena> <sovereign> <public>)
   // Signers:
   //   1. Payer key (CodexPrime Key #0) — GAS_PAYER + N coin.TRANSFER (one
-  //      per kadena-split receiver). Driven via paymentKey: primeKey0.
+  //      per stoa-split receiver). Driven via paymentKey: primeKey0.
   //   2. Guard keyset (synthetic — { keys, pred }) — pure signers for the
   //      new account's guard. Strategy resolves the codex keys + uses
   //      `resolvedManualKeys` for any foreign ones.
@@ -441,11 +472,11 @@ export default function ActivateSmartAccountModal({
           }}
           collapsedContent={(
             <>
-              {/* INPUT III — kadena:string (free, visible when collapsed) */}
+              {/* INPUT III — stoa:string (free, visible when collapsed) */}
               <div>
                 <StringEntryInput
                   labelIndex={3}
-                  varName="kadena"
+                  varName="stoa"
                   value={manualStoaChain}
                   onChange={setManualStoaChain}
                   variant="free"
@@ -497,11 +528,11 @@ export default function ActivateSmartAccountModal({
             />
           </div>
 
-          {/* INPUT III — kadena:string (manual) */}
+          {/* INPUT III — stoa:string (manual) */}
           <div data-autonomous="false">
             <StringEntryInput
               labelIndex={3}
-              varName="kadena"
+              varName="stoa"
               value={manualStoaChain}
               onChange={setManualStoaChain}
               variant="free"
@@ -515,7 +546,21 @@ export default function ActivateSmartAccountModal({
             )}
           </div>
 
-          {showStoaWarn && (
+          {/* A cost block IS present but under names this build cannot parse.
+              An honest "could not read" state, in the same warning style as
+              the insufficient-balance notice — never a zero requirement, and
+              never a thrown render that would blank a working screen. */}
+          {stoaUnreadable && (
+            <div className="flex items-start gap-1.5 rounded-lg border p-2"
+              style={{ backgroundColor: "#8b1a1a10", borderColor: "#8b1a1a30" }}>
+              <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0 mt-0.5" style={{ color: "#c0392b" }} />
+              <p className="text-xs" style={{ color: "#c0392b" }} title={stoaRead.reason ?? undefined}>
+                {STOA_COST_UNREADABLE_NOTE}
+              </p>
+            </div>
+          )}
+
+          {showStoaWarn && !stoaUnreadable && (
             <div className="flex items-start gap-1.5 rounded-lg border p-2"
               style={{ backgroundColor: "#8b1a1a10", borderColor: "#8b1a1a30" }}>
               <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0 mt-0.5" style={{ color: "#c0392b" }} />

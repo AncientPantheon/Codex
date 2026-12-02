@@ -14,7 +14,11 @@
  *
  * `"codex-backup"` is hardcoded HERE and only here — `UploadCodexBackupParams`
  * deliberately has no `category` field, so no caller of `uploadCodexBackup` can
- * override it. `assetType` does not apply to a codex-backup upload and is
+ * override it. The SAME discipline now covers this upload's encryption marker:
+ * `encrypted: true` plus the pinned `Codex-Backup-Encryption-Version`
+ * (`ARWEAVE_TAG_SCHEMA.md` §4) are hardcoded here too, with no caller-facing
+ * fields, so a codex-backup can never be posted claiming its ciphertext is
+ * plaintext, and never without its procedure version stamped. `assetType` does not apply to a codex-backup upload and is
  * likewise absent from this params type. `appId`/`appVersion` DO apply (real
  * version lineage across a codex's own backup history) — both are OPTIONAL
  * passthroughs, forwarded verbatim to `uploadData`, never derived or
@@ -30,6 +34,7 @@ import type { UploadOptions } from "./upload.js";
 import type { UploadResult } from "./types.js";
 import type { ArweaveJwk } from "../keys/types.js";
 import type { GatewayPool } from "../gateway/types.js";
+import { CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT } from "./tags.js";
 import type { Tag } from "./tags.js";
 
 /** Caller input for {@link uploadCodexBackup}. No `category` field — the
@@ -64,7 +69,8 @@ export interface UploadCodexBackupParams {
 /**
  * Uploads a codex export as a permanent, `codex-backup`-categorized Arweave
  * upload. Delegates entirely to `uploadData`, hardcoding `contentType:
- * "application/json"` and `category: "codex-backup"`; `jwk`, `maxRewardWinston`,
+ * "application/json"`, `category: "codex-backup"`, `encrypted: true`, and
+ * `backupEncryptionVersion: CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT`; `jwk`, `maxRewardWinston`,
  * `appId`, `appVersion`, `appMetadata`, and `opts` (the injectable `apiFactory`
  * test seam) pass through verbatim — an omitted `appId`/`appVersion`/
  * `appMetadata` forwards as `undefined`, so `uploadData`/`buildUploadTags` emit
@@ -86,13 +92,30 @@ export async function uploadCodexBackup(
       data: params.exportJson,
       contentType: "application/json",
       category: "codex-backup",
-      // Never encrypted by this composition: the payload is already ciphertext
-      // from the codex's own existing export cipher (the codex password), and
-      // layering this feature's separate Ouronet-account encryption on top
-      // would mean needing BOTH secrets to ever recover it — more fragile, not
-      // more secure. `encrypted` is REQUIRED on `UploadParams` (no implicit
-      // default), so this is stated explicitly rather than omitted.
-      encrypted: false,
+      // The posted bytes ARE ciphertext, so `Codex-Encrypted` says so.
+      //
+      // This replaces an `encrypted: false` whose justification ("already
+      // ciphertext from the codex's own existing export cipher, and layering
+      // Ouronet-account encryption on top would need BOTH secrets") EXPIRED
+      // when the dual-key envelope landed: what a caller posts here is now one
+      // opaque blob under a per-upload EDEK (`ARWEAVE_TAG_SCHEMA.md` §4), not
+      // a plaintext-shaped export with ciphertext leaves. `"false"` was
+      // therefore a false statement on a permanent, unmodifiable record, and
+      // `codex-arweave`'s own decrypt-on-download keys off exactly this tag —
+      // so "download" handed the user an opaque blob as though it were
+      // plaintext.
+      //
+      // The accompanying PROCEDURE stamp is `backupEncryptionVersion`, NOT
+      // the `encryptorAddress` + `encryptionVersion` pair: that pair asserts
+      // "encrypted by §3's per-file procedure under Ouronet account X", and a
+      // backup envelope has no encrypting account at all (it is unlocked by
+      // the codex's own seed/identity material). Both values are hardcoded
+      // HERE and only here, exactly like `category` above — so no caller can
+      // state either one, and no codex-backup upload can ever be posted
+      // without its procedure version (the permanent-data risk a version
+      // stamp exists to close).
+      encrypted: true,
+      backupEncryptionVersion: CODEX_BACKUP_ENCRYPTION_VERSION_CURRENT,
       maxRewardWinston: params.maxRewardWinston,
       appId: params.appId,
       appVersion: params.appVersion,

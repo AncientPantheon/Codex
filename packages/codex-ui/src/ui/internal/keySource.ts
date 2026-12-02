@@ -1,15 +1,19 @@
 /**
- * Key-source identification + address coloring — ported from OuronetUI's
- * OuroAccountList helpers (identifyKeySource / addrColor / SEED_COLORS).
+ * Key-source identification + address coloring — THE one copy, shared by both
+ * UI packages (codex-ouronet's `src/ui/internal/keySource.ts` re-exports it;
+ * `tests/seed-names-dedup.test.ts` locks that by function identity).
  *
- * Adapted to the package data model: OuronetUI carried a flat
- * `stoaChainAccounts: IStoaChainWallet[]` list alongside the seeds; the codex
- * store keeps derived accounts inside `seed.accounts` and pure keys in a
- * separate `IPureKeypair[]`, so we resolve a public key against both.
+ * Ported from OuronetUI's OuroAccountList helpers (identifyKeySource /
+ * addrColor / SEED_COLORS), then adapted to the package data model: OuronetUI
+ * carried a flat `stoaChainAccounts: IStoaChainWallet[]` list alongside the
+ * seeds; the codex store keeps derived accounts inside `seed.accounts` and
+ * pure keys in a separate `IPureKeypair[]`, so we resolve a public key against
+ * both.
  */
 
 import type { IStoaChainSeed, IPureKeypair, SeedType } from "@ancientpantheon/codex-ouronet/types";
 import { getSeedDisplayName } from "./seedNames.js";
+import type { MasterChainwebSeedIdentity } from "./seedNames.js";
 
 export interface KeySourceInfo {
   label: string;
@@ -63,11 +67,20 @@ export function addrColor(addr: string): string {
 /**
  * Map a public key (or k:/c:/u:/w: address) to a human label + color by
  * locating it among the codex seeds + pure keypairs.
+ *
+ * `identity` is the codex's settled Master Chainweb Seed, threaded through to
+ * {@link getSeedDisplayName} — see `MasterChainwebSeedIdentity` for how to
+ * build it and why it is a parameter rather than a store read. It matters
+ * here and is not cosmetic: this label is what the signing surfaces print
+ * beside a key the user is about to sign with, and on a migrated codex the
+ * positional rule attributed the signature to the DISPLACED seed. Omitting it
+ * reproduces today's behaviour exactly.
  */
 export function identifyKeySource(
   keyOrAddr: string,
   seeds: IStoaChainSeed[],
   pureKeypairs: IPureKeypair[] = [],
+  identity?: MasterChainwebSeedIdentity,
 ): KeySourceInfo {
   if (!keyOrAddr) return { label: "", color: "#888" };
   if (keyOrAddr.startsWith("c:")) return { label: "Principal Capability Guard", color: "#3b82f6" };
@@ -77,7 +90,7 @@ export function identifyKeySource(
   const pub = keyOrAddr.startsWith("k:") ? keyOrAddr.slice(2) : keyOrAddr;
 
   for (const seed of seeds) {
-    const name = getSeedDisplayName(seed, seeds);
+    const name = getSeedDisplayName(seed, seeds, identity);
     for (const acc of seed.accounts) {
       if (acc.publicKey === pub) {
         return { label: `${name} #${acc.index}`, color: SEED_COLORS[normalizeSeedType(seed.seedType)] };

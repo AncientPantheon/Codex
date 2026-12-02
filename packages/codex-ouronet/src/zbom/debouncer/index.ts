@@ -4,10 +4,27 @@ export {
   parseIgnisInfo,
   parseStoaChainInfo,
   parseStoaChainSplit,
+  readStoaCost,
+  readIgnisCost,
+  STOA_COST_UNREADABLE_NOTE,
+  STOA_COST_UNREADABLE_SHORT,
+  STOA_COST_UNREADABLE_BLOCKER,
+  IGNIS_COST_UNREADABLE_NOTE,
+  IGNIS_COST_UNREADABLE_SHORT,
+  IGNIS_COST_UNREADABLE_BLOCKER,
   coercePactDecimal,
   unwrapReadResult,
 } from "./parseIgnisInfo.js";
-export type { ParsedIgnisInfo, ParsedStoaChainInfo, ParsedStoaChainSplit } from "./parseIgnisInfo.js";
+export type {
+  ParsedIgnisInfo,
+  ParsedStoaChainInfo,
+  ParsedStoaChainSplit,
+  CostBlockStatus,
+  StoaBlockStatus,
+  StoaCostRead,
+  IgnisBlockStatus,
+  IgnisCostRead,
+} from "./parseIgnisInfo.js";
 
 export { useZbomInfoRead } from "./useZbomInfoRead.js";
 export type {

@@ -75,17 +75,19 @@ export type {
 } from "./codex/lockedEntities.js";
 // ----- the Codex Master Seed row: which three entities are the three faces
 // of this codex's one seed. Pure linkage; see codex/masterSeed.ts.
-// `recordFormerMasterIds` is the one writer of the former-holder history;
-// `isFormerMasterAccount`/`isFormerMasterArweaveSeed`/`isLegacyPrimeAccount`
-// are its readers, and all three take the migration progress because the
-// designation follows the SEAL, not the finalize. `isLegacyPrimeAccount` is
-// the one the accounts tab renders ("Former Codex Prime"); it reads the
-// WRITE-ONCE `legacyPrimeOuroAccountId`, not the append-only history, because
-// that history accumulates wizard candidates that displaced nobody.
+// `recordFormerMasterIds` is the one writer of the former-holder history for
+// all three faces; `isFormerMasterAccount`/`isFormerMasterChainwebSeed`/
+// `isFormerMasterArweaveSeed`/`isLegacyPrimeAccount` are its readers, and all
+// four take the migration progress because the designation follows the SEAL,
+// not the finalize. `isLegacyPrimeAccount` is the one the accounts tab renders
+// ("Former Codex Prime"); it reads the WRITE-ONCE
+// `legacyPrimeOuroAccountId`, not the append-only history, because that
+// history accumulates wizard candidates that displaced nobody.
 export {
   describeCodexMasterSeed,
   recordFormerMasterIds,
   isFormerMasterAccount,
+  isFormerMasterChainwebSeed,
   isFormerMasterArweaveSeed,
   isLegacyPrimeAccount,
 } from "./codex/masterSeed.js";
@@ -98,6 +100,13 @@ export type { CodexMasterSeed, CodexMasterSeedFaces } from "./codex/masterSeed.j
 // `isFormerMasterAccount` above gates itself.
 export { resolveMasterOuronetAccount } from "./codex/masterOuronetAccount.js";
 export type { MasterOuronetAccountCandidate } from "./codex/masterOuronetAccount.js";
+// ----- which StoaChain seed the codex has SETTLED on as its master: the
+// Chainweb-side twin of the two resolvers above/below, same precedence
+// (settled id > `isPrime` > position 0), same absence of a seal gate. It
+// lived module-local in codex-ouronet's store until the ZBOM activation
+// modals needed the same answer; see codex/masterChainwebSeed.ts.
+export { resolveMasterChainwebSeed } from "./codex/masterChainwebSeed.js";
+export type { MasterChainwebSeedCandidate } from "./codex/masterChainwebSeed.js";
 // ----- a started-but-unfinished eligibility migration. Carries ids and
 // public keys only; `toPersistableAccountSelection` is what keeps seed words
 // out of it. See codex/migrationProgress.ts.
@@ -165,6 +174,7 @@ export {
   CODEX_STOIC_IDENTITY,
   FORMER_CODEX_PRIME,
   FORMER_MASTER_ARWEAVE_SEED,
+  FORMER_MASTER_CHAINWEB_SEED,
   masterOuronetAccountName,
   masterOuronetAccountParts,
   masterChainwebSeedName,
@@ -172,6 +182,7 @@ export {
 export type {
   MasterOuronetAccountOpts,
   MasterOuronetAccountParts,
+  MasterChainwebSeedOpts,
 } from "./codex/masterNames.js";
 
 export {

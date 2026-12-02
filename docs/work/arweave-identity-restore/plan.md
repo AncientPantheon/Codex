@@ -1,5 +1,13 @@
 # ArWeave Identity Restore — Plan
 
+**ABSORBED into `docs/work/permaweb-backup-pin-and-restore/` (2026-12-01).**
+The owner resolved the blocking decision below as **(C) Leave it** — findability
+stays Master-Seed-only (confirmed: "uploads are done from address #0 only"), the
+Codex Identity remains unlock-only. This plan's measured gaps (T1 unreachable
+export, the pinned facts in T2) carry forward as grounding for the new topic,
+which supersedes this doc. Kept here for history; do not plan further work
+against this file.
+
 Topic 6 of `docs/work/codex-master-seed-model/design.md`. The least-ready
 topic, and this plan says so rather than pretending otherwise.
 

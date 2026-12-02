@@ -153,7 +153,6 @@ import {
 } from "@ancientpantheon/codex-core";
 import { analyzeGuard, buildCodexPubSet, selectCapsSigningKey } from "@stoachain/stoa-core/guard";
 import type { GuardAnalysis } from "@stoachain/stoa-core/guard";
-import { mayComeWithDeimal } from "@stoachain/stoa-core/pact";
 import type { ICommand } from "@stoachain/kadena-stoic-legacy/client";
 import type { IKadenaKeypair as IStoaChainKeypair } from "@stoachain/stoa-core/signing";
 
@@ -164,6 +163,10 @@ import {
   getRotateGuardInfoLive,
   getRotateStoaChainInfoLive,
 } from "../../zbom/ouroSelectorReads.js";
+import {
+  readIgnisCost,
+  IGNIS_COST_UNREADABLE_BLOCKER,
+} from "../../zbom/debouncer/parseIgnisInfo.js";
 import { createMultiStepToast } from "../../zbom/toast/toastManager.js";
 import {
   describeMigrationChainPlan,
@@ -531,15 +534,38 @@ function keyMissingMessage(publicKey: string | null): string {
       + `signed with. Nothing was submitted.`;
 }
 
-/** `infoData?.ignis?.["ignis-need"]` → a number. The same two-line coercion
- *  `zbom/modals/RotatePaymentKeyModal.tsx:66-70` and `RotateGuardModal.tsx`
- *  each carry; kept local because promoting it would touch files outside this
- *  change. */
-function ignisNeedOf(infoData: unknown): number {
-  const need = (infoData as { ignis?: Record<string, unknown> } | null)?.ignis?.["ignis-need"];
-  if (need === null || need === undefined) return 0;
-  const raw = mayComeWithDeimal(need as never);
-  return typeof raw === "number" ? raw : parseFloat(String(raw)) || 0;
+/**
+ * The IGNIS a rotation costs the patron, read through the validating boundary
+ * (`readIgnisCost`) rather than the optional chain
+ * `infoData?.ignis?.["ignis-need"]` this used to carry.
+ *
+ * WHY THIS ONE THROWS, when no cost DISPLAY ever may. §5's gate is
+ * `if (ignisNeed > 0 && ignisHeld < ignisNeed)` — so a cost that reads as 0
+ * does not mis-display a figure, it switches the aggregate gas check OFF for
+ * the whole press, and the chain then dies at the very rotation the gate
+ * exists to refuse before the first transaction. There is no honest number to
+ * return for a cost block this build cannot parse, and this is not a render
+ * path: `readPreconditionFacts` runs at `engine.ts` step 2, above the toast
+ * and before anything is submitted, and the press's own `catch` reports the
+ * message as "The chain could not be run". Same shape as
+ * {@link keyMissingMessage}: thrown, not returned, with nothing submitted.
+ *
+ * An ABSENT block still contributes 0, silently: both INFO reads are
+ * `.catch(() => null)`-ed by the caller, so `null` means "the read failed",
+ * which is a different fact that other §5 facts and the engine's own failures
+ * already own — re-reporting it here as a rename would fire on every network
+ * blip.
+ *
+ * Exported for its spec, as `keysetUpdatePreconditionFacts` above is.
+ */
+export function ignisNeedOf(infoData: unknown): number {
+  const cost = readIgnisCost(infoData);
+  if (cost.status === "unreadable") {
+    throw new Error(
+      `${IGNIS_COST_UNREADABLE_BLOCKER}: ${cost.reason} Nothing was submitted.`,
+    );
+  }
+  return cost.need ?? 0;
 }
 
 /** The guard facts every rotation and every gas-paying step needs, read once

@@ -4,7 +4,7 @@
  *
  * Shared STOA/StoaChain cost row for CFM Zone 1.
  *
- * kadena-discount is subunitary (0.55 = user pays 55% of full price).
+ * stoa-discount is subunitary (0.55 = user pays 55% of full price).
  * 1.0 = no discount. Display: multiply by 100, no minus sign.
  *
  * The STOA mark is the gold ❖ glyph (OuronetUI's canonical Stoa glyph,
@@ -34,12 +34,12 @@ export function StoaChainCostDisplay({ stoaChainNeed, stoaChainFull, stoaChainDi
       <span aria-label="STOA" title="STOA" className="flex-shrink-0"
         style={{ color: "#ceac5f", fontWeight: 700, lineHeight: 1, fontSize: "1rem" }}>❖</span>
 
-      {/* Final price — kadena-need */}
+      {/* Final price — stoa-need */}
       <span className="text-xs font-mono font-semibold" style={{ color: isFree ? "#555" : "#d2d3d4" }}>
         {isFree ? "Free" : `${stoaChainNeed} STOA`}
       </span>
 
-      {/* Original price with strikethrough — kadena-full */}
+      {/* Original price with strikethrough — stoa-full */}
       {hasFull && (
         <span className="text-[10px] font-mono line-through" style={{ color: "#555" }}>
           {stoaChainFull}

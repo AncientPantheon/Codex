@@ -1150,11 +1150,17 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
 
   // `codex-id-step-flow`: wraps `deps.backupCodex` only to record a local
   // "last backup succeeded" timestamp for Step 3's own status line —
-  // forwards to the real closure unmodified, same arguments, same result,
-  // same thrown errors. `CodexBackupArea` itself is untouched.
+  // forwards to the real closure unmodified, same arguments (including the
+  // optional PIN object `permaweb-pin-protection` T4 added — this wrapper
+  // must accept and relay it verbatim, or a PIN typed into `CodexBackupArea`
+  // silently never reaches the real adapter), same result, same thrown
+  // errors. `CodexBackupArea` itself is untouched.
   const trackedBackupCodex = useCallback(
-    async (exportJson: string) => {
-      const result = await deps!.backupCodex(exportJson);
+    async (
+      exportJson: string,
+      pins?: { masterSeedPin?: string; standardApolloPin?: string },
+    ) => {
+      const result = await deps!.backupCodex(exportJson, pins);
       setLastBackupAt(new Date().toISOString());
       return result;
     },
@@ -1558,9 +1564,9 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
               `ArweavePanel`'s own Library-tab mount of it already uses
               (`trackedBackupCodex` only adds the local `lastBackupAt`
               bookkeeping above; it forwards to the real `deps.backupCodex`
-              unmodified). PIN-protecting a backup still needs its own
-              PIN-entry UI (not built — out of scope here; this only makes
-              the plain, default-protected path real). */}
+              unmodified, PIN object included — `permaweb-pin-protection` T4
+              wired the PIN-entry UI into `CodexBackupArea` itself, so this
+              wrapper only had to stop dropping the second argument). */}
           {deps === null ? (
             <div data-testid="arweave-codex-id-backup-unavailable" style={EMPTY_STYLE}>
               Codex backup is not available until the Arweave upload seam is wired.
@@ -1594,9 +1600,8 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
                   ? `Last backup: ${new Date(lastBackupAt).toLocaleString()}. Uploads ` +
                     "your whole encrypted codex to Arweave for safekeeping."
                   : "Uploads your whole encrypted codex to Arweave for safekeeping, " +
-                    "protected under your Master Seed and/or Codex Identity. PIN " +
-                    "protection is not yet available here — this backs up with the " +
-                    "default (no-PIN) protection only."}
+                    "protected under your Master Seed and/or Codex Identity. You can " +
+                    "optionally add a PIN to either one for extra protection."}
           </p>
         </div>
       </div>
