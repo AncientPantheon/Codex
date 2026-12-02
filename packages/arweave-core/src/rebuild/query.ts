@@ -77,11 +77,15 @@ const OPERATION = "queryOwnerUploads";
 const MAX_PAGE_SIZE = 100;
 
 /** The paginated GraphQL query. Uses variables ($owners/$tags/$first/$after)
- *  exclusively — the owner is NEVER string-interpolated into the query text. */
+ *  exclusively — the owner is NEVER string-interpolated into the query text.
+ *  Pins `sort: HEIGHT_DESC` (T1) so "newest first" is an asserted property of
+ *  this query, not an unpinned gateway default, and requests `block {
+ *  timestamp height }` per edge so a consumer can show/sort by it (both are
+ *  `null` for an unconfirmed transaction, which has no block yet). */
 const QUERY = `query($owners: [String!], $tags: [TagFilter!], $first: Int, $after: String) {
-  transactions(owners: $owners, tags: $tags, first: $first, after: $after) {
+  transactions(owners: $owners, tags: $tags, first: $first, after: $after, sort: HEIGHT_DESC) {
     pageInfo { hasNextPage }
-    edges { cursor node { id tags { name value } } }
+    edges { cursor node { id tags { name value } block { timestamp height } } }
   }
 }`;
 
@@ -136,7 +140,7 @@ function parsePage(body: unknown, endpointBaseUrl: string, operation: string = O
   for (const edge of edges) {
     const cursor = (edge as { cursor?: unknown }).cursor;
     const node = (edge as { node?: unknown }).node as
-      | { id?: unknown; tags?: unknown }
+      | { id?: unknown; tags?: unknown; block?: unknown }
       | undefined;
     if (typeof node?.id !== "string" || !isCanonicalAddress(node.id)) {
       // A hostile gateway returning "../graphql" or control chars feeds path
@@ -162,7 +166,26 @@ function parsePage(body: unknown, endpointBaseUrl: string, operation: string = O
       }
       tags.push({ name: t.name, value: t.value });
     }
-    records.push({ id: node.id, tags });
+
+    // block is OPTIONAL (null/absent) — an unconfirmed transaction has neither
+    // a timestamp nor a height yet. When present, both fields must be numbers;
+    // a hostile/malformed gateway returning a non-numeric value feeds a bad
+    // sort/display value into the rebuild, same discipline as id/tags above.
+    const block = (node as { block?: unknown }).block as
+      | { timestamp?: unknown; height?: unknown }
+      | null
+      | undefined;
+    let timestamp: number | null = null;
+    let height: number | null = null;
+    if (block !== null && block !== undefined) {
+      if (typeof block.timestamp !== "number" || typeof block.height !== "number") {
+        throw new InvalidGatewayResponseError(operation, endpointBaseUrl, "invalid-node-block");
+      }
+      timestamp = block.timestamp;
+      height = block.height;
+    }
+
+    records.push({ id: node.id, tags, timestamp, height });
     lastCursor = typeof cursor === "string" ? cursor : null;
   }
 

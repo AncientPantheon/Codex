@@ -157,6 +157,10 @@ function makeDeps(overrides: Partial<ArweavePanelDeps> = {}): ArweavePanelDeps {
     })),
     getExportJson: vi.fn(async () => "{}"),
     backupCodex: vi.fn(async () => ({ id: "backup-id" })),
+    // `permaweb-restore-findability` T4: `RestoreCodexWizard`'s own injected
+    // worker-factory seam — same fake shape `openWizard`'s own
+    // `workerFactory` override already uses elsewhere in this file.
+    deriveAddressWorkerFactory: vi.fn(() => ({}) as unknown as Worker),
     listLibrary: vi.fn(async () => libraryRows),
     openUrl: vi.fn((id: string) => `https://arweave.net/${id}`),
     rebuildLibrary: vi.fn(async () => {}),
@@ -447,6 +451,26 @@ describe("ArweavePanel — the 'Codex ID' tab", () => {
     // A disabled button fires no click handler — the wizard modal never opens.
     fireEvent.click(trigger);
     expect(screen.queryByTestId("codex-backup-wizard-modal")).toBeNull();
+  });
+
+  // `permaweb-restore-findability` T4: restoring from lost seed words has
+  // no eligibility precondition, unlike backing up — the new entry point
+  // must be present AND enabled even on a codex `checkArweaveRestoreEligibility`
+  // resolves `false` for (the exact opposite of `codex-backup-wizard-open`'s
+  // own gating, asserted immediately above).
+  it("`permaweb-restore-findability` T4: restore-codex-wizard-open is present and ENABLED even on a codex checkArweaveRestoreEligibility resolves false for, and clicking it opens restore-codex-wizard-modal with RestoreCodexWizard inside", () => {
+    renderPanel({ checkArweaveRestoreEligibility: vi.fn(async () => false) });
+    fireEvent.click(screen.getByTestId("arweave-subtab-codex-id"));
+
+    const restoreOpen = screen.getByTestId("restore-codex-wizard-open");
+    expect(restoreOpen).toBeEnabled();
+    expect(screen.queryByTestId("restore-codex-wizard-modal")).toBeNull();
+
+    fireEvent.click(restoreOpen);
+
+    const modal = screen.getByTestId("restore-codex-wizard-modal");
+    expect(modal).toBeInTheDocument();
+    expect(within(modal).getByTestId("restore-codex-wizard")).toBeInTheDocument();
   });
 
   it("the 'back up this codex' coming-soon button is GONE — the backup action is real now, not disabled/coming-soon (arweave-codex-id-backup-live)", () => {

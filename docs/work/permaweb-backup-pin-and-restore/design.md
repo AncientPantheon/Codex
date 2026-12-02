@@ -120,12 +120,24 @@ rather than left open:**
 1. `permaweb-pin-protection` — PIN entry UI (randomized on-screen keypad) for
    upload opt-in and restore prompting; engine fixes for the position-1
    degeneracy and the overclaimed brute-force-strength spec text.
-2. `permaweb-restore-engine` — findability (seed words → address #0 → query →
-   list, newest pre-selected, explicit confirm), fetch, two-pathway unlock
-   (Master Seed / Standard Apollo, invoking topic 1's PIN prompt when
-   needed), new-password tail, injection into the codex.
-3. `codex-identity-onchain-tracking` — fix the registration transaction
+2. `permaweb-restore-findability` — **split from the original single
+   `permaweb-restore-engine` topic at shaping time (2026-12-02)**: almost
+   nothing around the restore engine existed yet, not just unwired —
+   findability (seed words → address #0 → query, explicit `Codex-Category`
+   filter + pinned `sort: HEIGHT_DESC` + block timestamps added to the
+   gateway query), the list UI (newest pre-selected, explicit confirm, never
+   auto-pick), and the blob fetch. Ends at "a specific backup's real tags
+   and opaque blob bytes are in hand," ready to unlock.
+3. `permaweb-restore-unlock-and-inject` — the other half of the original
+   topic: two-pathway unlock (Master Seed / Standard Apollo, invoking topic
+   1's PIN prompt when needed), the new-password prompt, and the actual
+   import mechanism — confirmed at shaping time that **no "re-import an
+   export into the browser" code path exists anywhere in this codebase
+   today**, so this topic builds it for the first time, not just wires an
+   existing one. Extends the same wizard component topic 2 creates, picking
+   up right where "blob ready" left off.
+4. `codex-identity-onchain-tracking` — fix the registration transaction
    builder; wire self-service upload recording and the historical-list read
    into the CodexID page.
-4. `permaweb-crypto-reference-doc` — the dedicated, reimplementable write-up,
-   written once topics 1–3 are settled.
+5. `permaweb-crypto-reference-doc` — the dedicated, reimplementable write-up,
+   written once topics 1–4 are settled.

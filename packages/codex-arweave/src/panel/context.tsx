@@ -367,6 +367,27 @@ export interface ArweavePanelDeps {
    *  RSA-4096 keygen (~6.7s) — a consumer that wires this should expect a
    *  real multi-second resolve, never an instant one. */
   checkArweaveRestoreEligibility?: () => Promise<boolean>;
+  /**
+   * `permaweb-restore-findability` T4: same `runSeededBatch`-driven seeded
+   * keygen `deriveArweaveSeedAtPositionZero` needs; the host supplies
+   * whatever worker already serves that primitive — no new worker file
+   * required. Drives `RestoreCodexWizard`'s address-derivation step, mounted
+   * from `CodexIdPage`'s `restore-codex-wizard-open` button.
+   *
+   * OPTIONAL, mirroring `checkArweaveRestoreEligibility`/`workerFactory`'s
+   * own seam shape immediately above and this interface's own established
+   * "absent optional seam -> graceful degradation, never a compile-time
+   * requirement on every existing caller" discipline: this field is brand
+   * new, and every pre-existing `ArweavePanelDeps` literal across this
+   * package's and the host app's test suites would otherwise need editing
+   * just to keep compiling. `CodexIdPage.tsx`'s own mount keeps the restore
+   * button itself ALWAYS enabled either way (restoring has no eligibility
+   * precondition) — an unwired host only fails, loudly, the moment a user
+   * actually tries to derive an address, the same "unarmed seam refuses
+   * loudly" convention `backupCodex`'s own missing-seam guard already
+   * follows, never a silently-broken button.
+   */
+  deriveAddressWorkerFactory?: () => Worker;
 
   // ── address book (D5) ──
   /** The unified address book — the Send recipient picker filters this to Arweave. */

@@ -98,6 +98,7 @@ import {
 
 import type { ArweavePanelDeps } from "./context.js";
 import { CodexBackupArea } from "./CodexBackupArea.js";
+import { RestoreCodexWizard } from "./RestoreCodexWizard.js";
 import { CodexBackupInformatics } from "./CodexBackupInformatics.js";
 import { CodexEncryptionInformatics } from "./CodexEncryptionInformatics.js";
 import {
@@ -709,6 +710,11 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
   const isMobile = useIsMobile();
 
   const [backupWizardOpen, setBackupWizardOpen] = useState(false);
+  // `permaweb-restore-findability` T4: the SAME `useState`/`CodexModalShell`
+  // pattern `backupWizardOpen` above already uses — restoring from lost seed
+  // words has no eligibility precondition (unlike backing up), so this
+  // button is always enabled, not gated on `isEligible`/`step1Done`/etc.
+  const [restoreWizardOpen, setRestoreWizardOpen] = useState(false);
   // `codex-id-step-flow`: Step 3's own "done" indicator is "last backup
   // succeeded this session" (a timestamp), not a permanent checkmark like
   // Steps 1/2 — backing up is repeatable, unlike versioning/eligibility.
@@ -1606,6 +1612,35 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
         </div>
       </div>
 
+      {/* `permaweb-restore-findability` T4 — a SECOND entry point, separate
+          from the 3-step onboarding row above: restoring from lost seed
+          words is not one of those steps and has NO eligibility
+          precondition (unlike backing up, Step 3 above), so this button is
+          always enabled regardless of `deps`'s own eligibility/versioning
+          state. Rendered only when `deps !== null` — mirrors the existing
+          backup button's own `deps !== null` guard immediately above. */}
+      {deps !== null ? (
+        <div data-testid="codex-id-restore-section" style={codexIdStepCardStyle(isMobile)}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: "#d2d3d4" }}>
+              Restore a codex from seed words
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="restore-codex-wizard-open"
+            onClick={() => setRestoreWizardOpen(true)}
+            style={ENABLED_PRIMARY_BUTTON_STYLE}
+          >
+            Restore codex from Arweave
+          </button>
+          <p style={CODEX_ID_ACTION_EXPLANATION_STYLE}>
+            Lost this codex but still have your Master Seed words? Type them in to find and
+            fetch any codex backups saved under them on Arweave.
+          </p>
+        </div>
+      ) : null}
+
       {deps !== null && backupWizardOpen ? (
         <CodexModalShell
           title="Back Up Codex to Arweave"
@@ -1619,6 +1654,39 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
             getExportJson={deps.getExportJson}
             backupCodex={trackedBackupCodex}
             openUrl={(id) => deps.openUrl(id, { pool: deps.pool })}
+          />
+        </CodexModalShell>
+      ) : null}
+
+      {/* `permaweb-restore-findability` T4 — same `CodexModalShell` popup
+          convention as the backup wizard immediately above, wrapping the
+          new `RestoreCodexWizard` instead of `CodexBackupArea`. */}
+      {deps !== null && restoreWizardOpen ? (
+        <CodexModalShell
+          title="Restore Codex from Arweave"
+          onClose={() => setRestoreWizardOpen(false)}
+          accent={INFORMATICS_ACCENT}
+          maxWidth={560}
+          dialogTestId="restore-codex-wizard-modal"
+          closeTestId="restore-codex-wizard-close"
+        >
+          <RestoreCodexWizard
+            pool={deps.pool}
+            openUrl={deps.openUrl}
+            // `deriveAddressWorkerFactory` is an OPTIONAL `ArweavePanelDeps`
+            // seam (see that field's own doc comment for why) — this button
+            // itself stays ALWAYS enabled either way; an unwired host only
+            // fails, loudly, the moment the wizard actually tries to derive
+            // an address, the same "unarmed seam refuses loudly" convention
+            // `trackedBackupCodex`'s own missing-seam guards already follow.
+            deriveAddressWorkerFactory={
+              deps.deriveAddressWorkerFactory ??
+              (() => {
+                throw new Error(
+                  "RestoreCodexWizard: no deriveAddressWorkerFactory is wired for this host.",
+                );
+              })
+            }
           />
         </CodexModalShell>
       ) : null}

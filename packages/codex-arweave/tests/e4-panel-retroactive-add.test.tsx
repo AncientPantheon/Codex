@@ -37,6 +37,12 @@ function makeRecord(owner: string, id = UPLOAD_ID): OwnerUploadRecord {
       { name: TAG_APP_NAME, value: "Codex" },
       { name: TAG_CODEX_OWNER, value: owner },
     ],
+    // `permaweb-restore-findability` T1: OwnerUploadRecord now always
+    // carries these two fields; this fixture's own GraphQL response never
+    // requested `block`, so both are `null` — this component reads
+    // Codex-Owner by tag name and never touches either field.
+    timestamp: null,
+    height: null,
   };
 }
 

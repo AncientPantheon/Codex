@@ -1247,6 +1247,11 @@ export function buildRealPanelDeps({
     // (`ArweaveRestoreEligibilityStatus` drives this; `codex-arweave`'s UI
     // layer never touches an Ouronet account's bitstring directly).
     checkArweaveRestoreEligibility: resolveRestoreEligibility,
+    // `permaweb-restore-findability` T4: the SAME `createKeygenWorker`
+    // factory already used for `pinKeygenWorkerFactory` above — no new
+    // worker file needed for `RestoreCodexWizard`'s own address-derivation
+    // step.
+    deriveAddressWorkerFactory: createKeygenWorker,
     backupCodex: async (
       payload: string,
       pins?: { masterSeedPin?: string; standardApolloPin?: string },

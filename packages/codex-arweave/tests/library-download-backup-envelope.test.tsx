@@ -132,6 +132,12 @@ function makePool() {
 
 function makeDownloadFetchFn(bytes: Uint8Array): typeof fetch {
   return vi.fn(async () => ({
+    // `permaweb-restore-findability` T2 extracted the download path's fetch
+    // into `fetchArweaveBlob`, which checks `response.ok` before reading the
+    // body — this fake must look like a real successful `Response`, not just
+    // supply `arrayBuffer`.
+    ok: true,
+    status: 200,
     arrayBuffer: async () => bytes.slice().buffer,
   })) as unknown as typeof fetch;
 }

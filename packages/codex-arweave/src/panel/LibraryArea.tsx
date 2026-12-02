@@ -123,6 +123,7 @@ import {
 import { bitStringOf } from "@ancientpantheon/codex-ouronet/codex-identity";
 
 import type { LibraryEntry, LibraryStatus } from "../library/types.js";
+import { fetchArweaveBlob } from "../library/fetchArweaveBlob.js";
 import { deriveAccountAesKey, decryptWithDerivedKey } from "../crypto/fileEncryption.js";
 import type { ArweaveSeedAccountSource } from "./ArweaveSeedsArea.js";
 
@@ -1152,10 +1153,11 @@ export function LibraryArea(props: LibraryAreaProps): React.ReactElement {
       if (route === "backup-envelope") {
         throw new Error(CANNOT_DOWNLOAD_BACKUP_ENVELOPE_MESSAGE);
       }
-      const url = openUrl(entry.id, { pool });
-      const doFetch = fetchFn ?? fetch;
-      const response = await doFetch(url);
-      const raw: Uint8Array<ArrayBuffer> = new Uint8Array(await response.arrayBuffer());
+      const raw: Uint8Array<ArrayBuffer> = (await fetchArweaveBlob(entry.id, {
+        pool,
+        openUrl,
+        fetchFn,
+      })) as Uint8Array<ArrayBuffer>;
 
       let plaintext: Uint8Array<ArrayBuffer>;
       if (route === "public") {

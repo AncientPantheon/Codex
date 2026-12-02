@@ -325,10 +325,14 @@ async function buildEncryptedUploadBytes(originalBytes: Uint8Array): Promise<Uin
 }
 
 /** A fake `fetchFn` resolving `bytes` as the gateway's raw response body —
- *  the download path's only use of the `Response` it gets back is
- *  `.arrayBuffer()`. */
+ *  a realistic, 200-OK `Response` shape: `fetchArweaveBlob` (the shared
+ *  helper `downloadEntry` now calls) checks `.ok` before reading
+ *  `.arrayBuffer()`, exactly the gateway-failure guard T2
+ *  (`permaweb-restore-findability`) added. */
 function makeDownloadFetchFn(bytes: Uint8Array): typeof fetch {
   return vi.fn(async () => ({
+    ok: true,
+    status: 200,
     arrayBuffer: async () => bytes.slice().buffer,
   })) as unknown as typeof fetch;
 }

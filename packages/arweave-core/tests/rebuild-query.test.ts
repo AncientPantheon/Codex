@@ -53,9 +53,16 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** Build a GraphQL transactions body. */
+/** Build a GraphQL transactions body. `block` is an optional per-edge override
+ *  (T1) — omitted entirely by every pre-existing fixture call, so `node.block`
+ *  is simply absent for them, exactly as a pre-T1 gateway response would be. */
 function gqlBody(
-  edges: Array<{ cursor: string; id: string; tags: Array<{ name: string; value: string }> }>,
+  edges: Array<{
+    cursor: string;
+    id: string;
+    tags: Array<{ name: string; value: string }>;
+    block?: unknown;
+  }>,
   hasNextPage: boolean,
 ) {
   return {
@@ -64,7 +71,10 @@ function gqlBody(
         pageInfo: { hasNextPage },
         edges: edges.map((e) => ({
           cursor: e.cursor,
-          node: { id: e.id, tags: e.tags },
+          node:
+            "block" in e
+              ? { id: e.id, tags: e.tags, block: e.block }
+              : { id: e.id, tags: e.tags },
         })),
       },
     },
@@ -75,6 +85,21 @@ const TAGS1 = [
   { name: TAG_APP_NAME, value: DEFAULT_APP_NAME },
   { name: TAG_CODEX_OWNER, value: ADDR },
 ];
+
+/** Expected-`OwnerUploadRecord` builder (T1): every record now ALSO carries
+ *  `timestamp`/`height`, both `null` unless the fixture edge supplied a
+ *  `block`. Every pre-existing `toEqual` assertion below predates those two
+ *  fields — this keeps their expected literals in lockstep with the type
+ *  without restating the `null` defaults at each call site; none of them
+ *  change what they actually verify (pagination, rotation, cursor binding,
+ *  mapping). */
+function rec(
+  id: string,
+  tags: Array<{ name: string; value: string }>,
+  block: { timestamp: number; height: number } | null = null,
+) {
+  return { id, tags, timestamp: block?.timestamp ?? null, height: block?.height ?? null };
+}
 
 describe("queryOwnerUploads — caller input validation (before any pool attempt)", () => {
   it("throws InvalidAddressError for a 42-char address with ZERO fetch calls", async () => {
@@ -189,10 +214,7 @@ describe("queryOwnerUploads — single page mapping", () => {
     const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: instantSleep });
 
     const result = await queryOwnerUploads(pool, ADDR, { fetchFn });
-    expect(result).toEqual([
-      { id: ID1, tags: TAGS1 },
-      { id: ID2, tags: TAGS1 },
-    ]);
+    expect(result).toEqual([rec(ID1, TAGS1), rec(ID2, TAGS1)]);
   });
 });
 
@@ -211,7 +233,7 @@ describe("queryOwnerUploads — T4 schema-versioning tags flow through additivel
 
     const result = await queryOwnerUploads(pool, ADDR, { fetchFn });
 
-    expect(result).toEqual([{ id: ID1, tags: fullTags }]);
+    expect(result).toEqual([rec(ID1, fullTags)]);
   });
 
   it("still returns a valid record with no thrown error for a fixture carrying only the original 4 tags (a pre-existing upload that predates the schema)", async () => {
@@ -222,7 +244,7 @@ describe("queryOwnerUploads — T4 schema-versioning tags flow through additivel
 
     const result = await queryOwnerUploads(pool, ADDR, { fetchFn });
 
-    expect(result).toEqual([{ id: ID1, tags: TAGS1 }]);
+    expect(result).toEqual([rec(ID1, TAGS1)]);
     // No Codex-Tag-Schema-Version tag present — must not be dropped or thrown on.
     expect(
       result[0].tags.some((t) => t.name === TAG_CODEX_TAG_SCHEMA_VERSION),
@@ -246,10 +268,7 @@ describe("queryOwnerUploads — pagination", () => {
     const result = await queryOwnerUploads(pool, ADDR, { fetchFn });
 
     expect(afters).toEqual([null, "cursor-A"]);
-    expect(result).toEqual([
-      { id: ID1, tags: TAGS1 },
-      { id: ID2, tags: TAGS1 },
-    ]);
+    expect(result).toEqual([rec(ID1, TAGS1), rec(ID2, TAGS1)]);
   });
 
   it("throws RebuildPageLimitError (pages + records fields) when hasNextPage still true after maxPages", async () => {
@@ -374,7 +393,7 @@ describe("queryOwnerUploads — pool rotation semantics", () => {
     });
 
     await expect(queryOwnerUploads(pool, ADDR, { fetchFn })).resolves.toEqual([
-      { id: ID1, tags: TAGS1 },
+      rec(ID1, TAGS1),
     ]);
   });
 
@@ -412,7 +431,7 @@ describe("queryOwnerUploads — pool rotation semantics", () => {
     });
 
     await expect(queryOwnerUploads(pool, ADDR, { fetchFn })).resolves.toEqual([
-      { id: ID1, tags: TAGS1 },
+      rec(ID1, TAGS1),
     ]);
   });
 });
@@ -510,7 +529,7 @@ describe("queryOwnerUploads — response validation (throws → rotation)", () =
     });
 
     await expect(queryOwnerUploads(pool, ADDR, { fetchFn })).resolves.toEqual([
-      { id: ID1, tags: TAGS1 },
+      rec(ID1, TAGS1),
     ]);
   });
 
@@ -527,7 +546,7 @@ describe("queryOwnerUploads — response validation (throws → rotation)", () =
     });
 
     await expect(queryOwnerUploads(pool, ADDR, { fetchFn })).resolves.toEqual([
-      { id: ID2, tags: TAGS1 },
+      rec(ID2, TAGS1),
     ]);
   });
 });
@@ -614,8 +633,8 @@ describe("queryOwnerUploads — cursor-endpoint binding (mid-pagination rotation
 
     // Final result equals B's full run from after:null — no duplicate from A's discarded page 1.
     expect(result).toEqual([
-      { id: ID2, tags: TAGS1 },
-      { id: ID1, tags: TAGS1 },
+      rec(ID2, TAGS1),
+      rec(ID1, TAGS1),
     ]);
     // B NEVER received A's cursor: its first request is after:null, then its own minted cursor.
     expect(bReceivedCursors).toEqual([null, "B-cursor-1"]);
@@ -676,8 +695,8 @@ describe("queryOwnerUploads — cursor binds to the SERVING endpoint, not shared
     expect(aReceivedAfters).toEqual([null, "A-cursor-1"]);
     // The full, correct record set — both pages, no duplicate, no drop.
     expect(result).toEqual([
-      { id: ID1, tags: TAGS1 },
-      { id: ID2, tags: TAGS1 },
+      rec(ID1, TAGS1),
+      rec(ID2, TAGS1),
     ]);
   });
 });
@@ -737,10 +756,7 @@ describe("queryUploadById — T7 single-id lookup (retroactive add)", () => {
     );
     const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: instantSleep });
 
-    await expect(queryUploadById(pool, ID1, { fetchFn })).resolves.toEqual({
-      id: ID1,
-      tags: TAGS1,
-    });
+    await expect(queryUploadById(pool, ID1, { fetchFn })).resolves.toEqual(rec(ID1, TAGS1));
   });
 
   it("POSTs the composed {endpoint}/graphql URL with an $ids variable, never string-interpolating the id into the query text", async () => {
@@ -817,7 +833,7 @@ describe("queryUploadsByTag — tag-only query (no owner filter), the T2 chain-q
     const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: instantSleep });
 
     await expect(queryUploadsByTag(pool, TAG_NAME, TAG_VALUE, { fetchFn })).resolves.toEqual([
-      { id: ID1, tags: TAG_FIXTURE_TAGS },
+      rec(ID1, TAG_FIXTURE_TAGS),
     ]);
   });
 
@@ -931,5 +947,104 @@ describe("queryUploadsByTag — tag-only query (no owner filter), the T2 chain-q
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("queryOwnerUploads — T1: explicit sort + block timestamp/height", () => {
+  it("maps a node.block of {timestamp, height} onto the record's exact values", async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse(
+        gqlBody(
+          [
+            {
+              cursor: "c1",
+              id: ID1,
+              tags: TAGS1,
+              block: { timestamp: 1700000000, height: 1234567 },
+            },
+          ],
+          false,
+        ),
+      ),
+    );
+    const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: instantSleep });
+
+    const result = await queryOwnerUploads(pool, ADDR, { fetchFn });
+
+    expect(result).toHaveLength(1);
+    expect(result[0].timestamp).toBe(1700000000);
+    expect(result[0].height).toBe(1234567);
+  });
+
+  it("yields { timestamp: null, height: null } when node.block is null or absent — never a thrown error", async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse(
+        gqlBody(
+          [
+            { cursor: "c1", id: ID1, tags: TAGS1, block: null },
+            { cursor: "c2", id: ID2, tags: TAGS1 }, // block key absent entirely
+          ],
+          false,
+        ),
+      ),
+    );
+    const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: instantSleep });
+
+    const result = await queryOwnerUploads(pool, ADDR, { fetchFn });
+
+    expect(result).toHaveLength(2);
+    expect(result[0].timestamp).toBeNull();
+    expect(result[0].height).toBeNull();
+    expect(result[1].timestamp).toBeNull();
+    expect(result[1].height).toBeNull();
+  });
+
+  it("throws InvalidGatewayResponseError (reason invalid-node-block) when block.timestamp is a non-numeric string", async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse(
+        gqlBody(
+          [
+            {
+              cursor: "c1",
+              id: ID1,
+              tags: TAGS1,
+              block: { timestamp: "not-a-number", height: 123 },
+            },
+          ],
+          false,
+        ),
+      ),
+    );
+    const pool = createGatewayPool({
+      endpoints: ["https://a.example"],
+      maxAttemptsPerEndpoint: 1,
+      sleep: instantSleep,
+    });
+
+    let thrown: unknown;
+    try {
+      await queryOwnerUploads(pool, ADDR, { fetchFn });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(GatewayPoolExhaustedError);
+    const attemptError = (thrown as GatewayPoolExhaustedError).attempts[0].error;
+    expect(attemptError).toBeInstanceOf(InvalidGatewayResponseError);
+    expect((attemptError as InvalidGatewayResponseError).reason).toBe("invalid-node-block");
+  });
+
+  it("POSTs a query document that pins sort: HEIGHT_DESC and requests block { timestamp height }", async () => {
+    let seenInit: RequestInit | undefined;
+    const fetchFn = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      seenInit = init;
+      return jsonResponse(gqlBody([], false));
+    });
+    const pool = createGatewayPool({ endpoints: ["https://a.example"], sleep: instantSleep });
+
+    await queryOwnerUploads(pool, ADDR, { fetchFn });
+
+    const body = JSON.parse(String(seenInit?.body));
+    expect(body.query).toContain("sort: HEIGHT_DESC");
+    expect(body.query).toContain("block { timestamp height }");
   });
 });

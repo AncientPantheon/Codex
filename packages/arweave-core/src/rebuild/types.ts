@@ -29,6 +29,10 @@ export interface OwnerUploadRecord {
    *  reading the schema/grouping tags (e.g. `codex-arweave`'s rebuild) does its
    *  own presence check. */
   readonly tags: ReadonlyArray<{ name: string; value: string }>;
+  /** block time (Unix seconds), or `null` for an unconfirmed transaction. */
+  readonly timestamp: number | null;
+  /** block height, or `null` for an unconfirmed transaction. */
+  readonly height: number | null;
 }
 
 /**
