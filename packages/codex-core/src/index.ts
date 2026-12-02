@@ -38,7 +38,19 @@ export type {
   PlaintextCodex,
   CodexExportV1_2,
   CodexExportV1_3,
+  // Was defined here but never exported, unlike its siblings
+  // ForeignKeyEntry/PureKeypairEntry (found while adding a consumer that
+  // needed it — review finding, permaweb-restore-unlock-and-inject).
+  ArweaveSeedEntry,
 } from "./codex/types.js";
+
+// ----- export → live-snapshot transform: the exact reverse of
+// ----- buildBackupPayload's snapshot→export field mapping -----
+
+export {
+  buildSnapshotFromRestoredExport,
+  type RestoredCodexSnapshotFields,
+} from "./codex/restoreSnapshot.js";
 // ----- master-key locks: which derived key positions are load-bearing and
 // therefore unremovable; see codex/masterKeyLocks.ts for why this is a
 // reason-tagged registry rather than a boolean flag.

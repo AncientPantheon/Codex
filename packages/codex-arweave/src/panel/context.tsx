@@ -389,6 +389,33 @@ export interface ArweavePanelDeps {
    */
   deriveAddressWorkerFactory?: () => Worker;
 
+  /**
+   * `permaweb-restore-unlock-and-inject` T4: the real cipher
+   * `RestoreCodexWizard` needs to unwrap a backup and encrypt the restored
+   * secrets under the user's new password — mirrors `backupCodex`'s own
+   * internally-built seam, exposed here because `RestoreCodexWizard`
+   * (unlike `backupCodex`) needs it directly as a prop, not just inside a
+   * closure this file already owns. `codex-arweave` has no dependency on
+   * the real cipher package (`@stoachain/stoa-core`, confirmed empty in
+   * this package's `package.json`), so every real `CryptoSeam` on this
+   * codebase's backup/restore path is host-constructed and injected,
+   * never self-built inside `codex-arweave` — the same reason `pool`/
+   * `openUrl` above are host-supplied rather than constructed here.
+   *
+   * OPTIONAL — same "absent optional seam -> graceful degradation, never a
+   * compile-time requirement on every existing caller" discipline
+   * `deriveAddressWorkerFactory` immediately above already follows and
+   * explains: this field is brand new, and every pre-existing
+   * `ArweavePanelDeps` literal across this package's own test suites
+   * (which construct this type WITHOUT it) would otherwise need editing
+   * just to keep compiling. `CodexIdPage.tsx`'s own mount hands
+   * `RestoreCodexWizard` a throwing-on-call fallback seam when this is
+   * absent — the same "unarmed seam refuses loudly" convention
+   * `deriveAddressWorkerFactory`'s own fallback already follows, never a
+   * silent passthrough.
+   */
+  cryptoSeam?: import("@ancientpantheon/codex-core").CryptoSeam;
+
   // ── address book (D5) ──
   /** The unified address book — the Send recipient picker filters this to Arweave. */
   addressBook: PanelAddressBookEntry[];

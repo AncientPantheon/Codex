@@ -15,8 +15,8 @@ import type {
 } from "../types/entities.js";
 import { DEFAULT_UI_SETTINGS } from "../types/entities.js";
 import type { CodexAdapter, CodexSnapshot } from "../adapters/types.js";
-import type { MasterKeyLock, CodexMasterSeed, MigrationProgress, MigrationSelection, MigrationCommitRecord, MigrationExecutionStep, MigrationPendingPlan, ForeignKeyEntry } from "@ancientpantheon/codex-core";
-import { arweaveSeedLock, chainwebSeedLock, isMigrationSealed, ouronetAccountLock, recordFormerMasterIds, resolveMasterChainwebSeed, resolveMasterOuronetAccount } from "@ancientpantheon/codex-core";
+import type { MasterKeyLock, CodexMasterSeed, MigrationProgress, MigrationSelection, MigrationCommitRecord, MigrationExecutionStep, MigrationPendingPlan, ForeignKeyEntry, ArweaveSeedEntry, PureKeypairEntry, RestoredCodexSnapshotFields } from "@ancientpantheon/codex-core";
+import { arweaveSeedLock, chainwebSeedLock, isMigrationSealed, ouronetAccountLock, recordFormerMasterIds, resolveMasterChainwebSeed, resolveMasterOuronetAccount, deserializeCodex, reencryptBackupSecretFields, buildSnapshotFromRestoredExport } from "@ancientpantheon/codex-core";
 import { computeMasterKeyLockDelta } from "./masterKeyLockDelta.js";
 import type { MasterKeyLockDelta } from "./masterKeyLockDelta.js";
 import {
@@ -33,6 +33,7 @@ import {
   CodexMigrationError,
   CodexConsumerSettingsError,
   CodexGuardError,
+  CodexImportError,
 } from "../errors/types.js";
 import {
   applyMigrations,
@@ -50,7 +51,7 @@ import type {
   KickstartResultV3,
 } from "../codex-identity/index.js";
 import type { IKeyset } from "../types/entities.js";
-import { encryptStringV2 } from "@stoachain/stoa-core/crypto";
+import { encryptStringV2, smartDecrypt } from "@stoachain/stoa-core/crypto";
 import { rekeyCodex, type RekeySkip } from "../rekey/index.js";
 import {
   runStructuralMigration,
@@ -76,6 +77,15 @@ function bytesToHex(bytes: Uint8Array): string {
   let hex = "";
   for (const b of bytes) hex += b.toString(16).padStart(2, "0");
   return hex;
+}
+
+/** Extract a human-readable message from a thrown value of unknown shape —
+ *  the standard "`err.message` when it's an Error, `String(err)` otherwise"
+ *  idiom already repeated inline across this codebase (e.g.
+ *  `kadenaReads.ts`, `rekey/index.ts`), pulled into a named helper here so
+ *  `importRestoredCodex`'s three catch sites don't repeat it a fourth time. */
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** Generate a fresh random ED25519 keypair as StoaChain-style 64-char hex strings.
@@ -376,6 +386,49 @@ export interface CodexStoreActions {
    *  pre-flight) on a bad old password BEFORE anything is persisted. Returns any
    *  fields that could not be re-keyed (skip-not-dropped, kept verbatim). */
   changeCodexPassword(oldPassword: string, newPassword: string): Promise<{ skipped: RekeySkip[] }>;
+  /** Import a full "1.3" codex export — PLAINTEXT throughout (this action's
+   *  whole input contract; `restoreCodexFromBackupEnvelope` has already
+   *  decrypted everything by the time this is called) — into an EMPTY
+   *  codex. Refuses with `CodexImportError("shape", ...)` BEFORE touching
+   *  the adapter if ANY existing entity is present — every keyring/registry
+   *  field the overwrite below would clobber (`kadenaSeeds`, `ouroAccounts`,
+   *  `pureKeypairs`, `addressBook`, `watchList`, `foreignKeys`,
+   *  `arweaveSeeds`, `masterKeyLocks`, `codexIdentity`, `codexMasterSeed`,
+   *  `migrationProgress`), not only the first two — restore is a
+   *  from-nothing recovery path, never a merge or overwrite, stricter than
+   *  but in the same spirit as `recoverCodexFromMnemonic`'s own
+   *  refuse-on-conflict precedent. Also refuses (same error, "a restore is
+   *  already in progress") if another call is already in flight — a
+   *  closure-scoped mutex closes the TOCTOU window between this
+   *  synchronous check and the two awaited steps below. Parses via
+   *  `deserializeCodex` (`CodexImportError("parse", ...)` on failure),
+   *  re-encrypts the three secret-ciphertext field paths
+   *  (`arweaveSeeds[].secret`, `foreignKeys.keys[].encryptedKeyfile`,
+   *  `pureKeypairs[].encryptedPrivateKey`) from plaintext to `newPassword`
+   *  via `reencryptBackupSecretFields`, then VERIFIES each one actually
+   *  decrypts back to its own original plaintext under `newPassword`
+   *  before persisting anything (`CodexImportError("decrypt", ...)` on
+   *  either failure — `reencryptBackupSecretFields`'s own self-check is
+   *  shape-only, never content-correctness, so this verification is this
+   *  action's own, not inherited), then transforms the result into a live
+   *  snapshot via `buildSnapshotFromRestoredExport` (`CodexImportError("shape",
+   *  ...)` on any other shape surprise) and persists + mirrors it exactly
+   *  like `changeCodexPassword` does, with `schemaVersion` stamped to
+   *  `CURRENT_SCHEMA_VERSION` — the restored export is current-shape by
+   *  construction (exported from a live, current codex), so it is stamped
+   *  as such, never left at the transform's own device-local "not yet
+   *  stamped" sentinel. Ends by calling `authenticate(newPassword)` so the
+   *  restored codex is loaded AND unlocked when this resolves — no second
+   *  password prompt required.
+   *
+   *  The `CodexImportError` thrown here is THIS package's own internal
+   *  class (`../errors/types.js`, stages `"parse"|"decrypt"|"shape"|"migrate"`)
+   *  — NOT the same-named class this package's public `/errors` barrel
+   *  re-exports (that one is codex-ui's, for an unrelated throw site, with
+   *  only `"parse"|"shape"` stages). See that barrel's own doc comment for
+   *  the full explanation; there is currently no public export path for the
+   *  class this action actually throws. */
+  importRestoredCodex(plaintextExportJson: string, newPassword: string): Promise<void>;
   /** Run the Structural Migration Engine (`runStructuralMigration`) against
    *  the live, already-unlocked codex and persist the result. Gets the
    *  current password via `getPassword()` — throws `CodexLockedError`
@@ -1017,6 +1070,16 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
       });
     };
 
+    // Closure-scoped (not store state — this is a pure concurrency guard,
+    // never rendered, never persisted) mutex for `importRestoredCodex`. The
+    // emptiness check that action runs is synchronous at entry, but the
+    // state mutation that would make a SECOND call observe "not empty" lands
+    // only after two awaited async steps — without this flag, two
+    // near-simultaneous calls can both pass the emptiness check and race to
+    // persist, with whichever `saveAll` lands last winning silently (review
+    // finding, permaweb-restore-unlock-and-inject).
+    let restoreInFlight = false;
+
     /**
      * v0.3 atomic kickstart — produces ICodexIdentity + CodexGuard + CodexPrime
      * + exactly one of (Prime Codex Seed | Duo Pure Prime pair), optionally also
@@ -1631,6 +1694,191 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
         });
         get().actions.authenticate(newPassword);
         return { skipped };
+      },
+
+      async importRestoredCodex(plaintextExportJson: string, newPassword: string) {
+        // Restore is a from-nothing recovery path, never a merge — refuse
+        // BEFORE any parse/decrypt/persist work, mirroring
+        // recoverCodexFromMnemonic's own refuse-on-conflict directness
+        // (just stricter: ANY existing entity refuses, not only a
+        // conflicting id). Checked against EVERY field the overwrite below
+        // actually clobbers, not just kadenaSeeds/ouroAccounts — a codex
+        // holding only, say, Arweave seeds and pure keypairs (reachable:
+        // addArweaveSeed/addPureKeypair/addAddressBookEntry/addWatchListEntry
+        // have no precondition on kadenaSeeds/ouroAccounts being non-empty)
+        // previously passed this guard and had that data silently destroyed
+        // (review finding, permaweb-restore-unlock-and-inject — CRITICAL).
+        // Also closes the TOCTOU race a bare state check leaves open: the
+        // mutation that would make a second call see "not empty" only lands
+        // after two awaited async steps below, so a concurrency guard is
+        // checked-and-set in the SAME synchronous tick as the emptiness
+        // check, before any await.
+        if (restoreInFlight) {
+          throw new CodexImportError(
+            "shape",
+            "a restore is already in progress in this browser — wait for it to finish before starting another"
+          );
+        }
+        const hasExistingData =
+          get().kadenaSeeds.length > 0 ||
+          get().ouroAccounts.length > 0 ||
+          get().pureKeypairs.length > 0 ||
+          get().addressBook.length > 0 ||
+          get().watchList.length > 0 ||
+          get().foreignKeys.length > 0 ||
+          get().arweaveSeeds.length > 0 ||
+          get().masterKeyLocks.length > 0 ||
+          get().codexIdentity !== undefined ||
+          get().codexMasterSeed !== undefined ||
+          get().migrationProgress !== undefined;
+        if (hasExistingData) {
+          throw new CodexImportError(
+            "shape",
+            "a codex is already loaded in this browser — restore only works into an empty codex"
+          );
+        }
+        restoreInFlight = true;
+
+        try {
+          // Parse — shape-gates the plaintext export before anything else
+          // touches it, and CAPTURES the original plaintext secret values
+          // so the round-trip check below has something real to compare
+          // against (review finding — the only prior check was shape-only,
+          // never content-correctness).
+          let originalParsed: ReturnType<
+            typeof deserializeCodex<IStoaChainSeed, IOuroAccount, AddressBookEntry, UiSettings>
+          >;
+          try {
+            originalParsed = deserializeCodex<IStoaChainSeed, IOuroAccount, AddressBookEntry, UiSettings>(
+              plaintextExportJson
+            );
+          } catch (cause) {
+            throw new CodexImportError("parse", messageOf(cause), cause);
+          }
+
+          // Re-encrypt the three secret-ciphertext field paths from
+          // plaintext to the new password — the one remaining way
+          // reencryptBackupSecretFields is designed for: plaintext in,
+          // password-ciphertext out.
+          let reencryptedJson: string;
+          try {
+            reencryptedJson = await reencryptBackupSecretFields(plaintextExportJson, {
+              decryptField: async (p) => p,
+              encryptField: async (p) => encryptStringV2(p, newPassword),
+            });
+          } catch (cause) {
+            throw new CodexImportError("decrypt", messageOf(cause), cause);
+          }
+
+          // Re-parse the re-encrypted JSON and transform it into a live
+          // snapshot's fields.
+          let fields: RestoredCodexSnapshotFields<IStoaChainSeed, IOuroAccount, AddressBookEntry, UiSettings>;
+          try {
+            const reparsed = deserializeCodex<IStoaChainSeed, IOuroAccount, AddressBookEntry, UiSettings>(
+              reencryptedJson
+            );
+            fields = buildSnapshotFromRestoredExport(reparsed, {
+              lastUpdatedDevice: get().deviceVariant,
+            });
+          } catch (cause) {
+            throw new CodexImportError("shape", messageOf(cause), cause);
+          }
+
+          // Content round-trip check — the self-check inside
+          // reencryptBackupSecretFields only proves the output is still
+          // SHAPE-valid, never that each field actually decrypts back to
+          // its own original plaintext under newPassword. Decrypt every
+          // re-encrypted secret back out and compare before persisting
+          // ANYTHING, so a corrupted re-encryption fails loudly at import
+          // time, never silently at first-use time (review finding).
+          try {
+            // `originalParsed` is the deserializeCodex union — "1.2" carries
+            // none of these three fields at all (they predate that shape),
+            // so there is nothing to verify against on that branch; "1.3" is
+            // the only branch `buildSnapshotFromRestoredExport` itself
+            // accepts anyway (it already threw above for "1.2").
+            const originalArweaveSeeds: readonly ArweaveSeedEntry[] =
+              originalParsed.version === "1.3" ? originalParsed.arweaveSeeds ?? [] : [];
+            const originalForeignKeys: readonly ForeignKeyEntry[] =
+              originalParsed.version === "1.3" ? originalParsed.foreignKeys?.keys ?? [] : [];
+            const originalPureKeypairs: readonly PureKeypairEntry[] =
+              originalParsed.version === "1.3" ? originalParsed.pureKeypairs ?? [] : [];
+            await Promise.all([
+              ...originalArweaveSeeds.map(async (original: ArweaveSeedEntry, i: number) => {
+                const decrypted = await smartDecrypt(fields.arweaveSeeds[i]!.secret, newPassword);
+                if (decrypted !== original.secret) {
+                  throw new Error(`arweaveSeeds[${i}].secret did not round-trip under the new password`);
+                }
+              }),
+              ...originalForeignKeys.map(async (original: ForeignKeyEntry, i: number) => {
+                const decrypted = await smartDecrypt(fields.foreignKeys[i]!.encryptedKeyfile, newPassword);
+                if (decrypted !== original.encryptedKeyfile) {
+                  throw new Error(`foreignKeys[${i}].encryptedKeyfile did not round-trip under the new password`);
+                }
+              }),
+              ...originalPureKeypairs.map(async (original: PureKeypairEntry, i: number) => {
+                const decrypted = await smartDecrypt(fields.pureKeypairs[i]!.encryptedPrivateKey, newPassword);
+                if (decrypted !== original.encryptedPrivateKey) {
+                  throw new Error(
+                    `pureKeypairs[${i}].encryptedPrivateKey did not round-trip under the new password`
+                  );
+                }
+              }),
+            ]);
+          } catch (cause) {
+            throw new CodexImportError("decrypt", messageOf(cause), cause);
+          }
+
+          // Persist and mirror, exactly changeCodexPassword's own sequence —
+          // EXCEPT schemaVersion, which is OVERRIDDEN to CURRENT_SCHEMA_VERSION
+          // rather than `fields.schemaVersion`'s device-local "not yet
+          // stamped" sentinel: codex-core has no authority to know what
+          // "current" means, but a restored export is current-shape by
+          // construction (it was exported from a live, current codex), so it
+          // IS stamped as such here.
+          const snapshot: CodexSnapshot = {
+            kadenaSeeds: fields.kadenaSeeds,
+            ouroAccounts: fields.ouroAccounts,
+            pureKeypairs: fields.pureKeypairs,
+            addressBook: fields.addressBook,
+            watchList: fields.watchList,
+            uiSettings: fields.uiSettings,
+            foreignKeys: fields.foreignKeys,
+            arweaveSeeds: fields.arweaveSeeds,
+            consumerSettings: fields.consumerSettings,
+            codexIdentity: fields.codexIdentity,
+            schemaVersion: CURRENT_SCHEMA_VERSION,
+            lastUpdatedAt: fields.lastUpdatedAt,
+            lastUpdatedDevice: fields.lastUpdatedDevice,
+            Codex_Shape_Version: fields.Codex_Shape_Version,
+            masterKeyLocks: fields.masterKeyLocks ? [...fields.masterKeyLocks] : [],
+            codexMasterSeed: fields.codexMasterSeed,
+            migrationProgress: fields.migrationProgress,
+          };
+          await persistAndTouch((a) => a.saveAll(snapshot));
+          set({
+            kadenaSeeds: snapshot.kadenaSeeds,
+            ouroAccounts: snapshot.ouroAccounts,
+            pureKeypairs: snapshot.pureKeypairs,
+            addressBook: snapshot.addressBook,
+            watchList: snapshot.watchList,
+            uiSettings: snapshot.uiSettings,
+            foreignKeys: snapshot.foreignKeys ?? [],
+            arweaveSeeds: snapshot.arweaveSeeds ?? [],
+            consumerSettings: snapshot.consumerSettings ?? {},
+            codexIdentity: snapshot.codexIdentity,
+            schemaVersion: snapshot.schemaVersion,
+            lastUpdatedAt: snapshot.lastUpdatedAt,
+            lastUpdatedDevice: snapshot.lastUpdatedDevice,
+            Codex_Shape_Version: snapshot.Codex_Shape_Version,
+            masterKeyLocks: snapshot.masterKeyLocks ?? [],
+            codexMasterSeed: snapshot.codexMasterSeed,
+            migrationProgress: snapshot.migrationProgress,
+          });
+          get().actions.authenticate(newPassword);
+        } finally {
+          restoreInFlight = false;
+        }
       },
 
       async runStructuralUpgrade(options) {

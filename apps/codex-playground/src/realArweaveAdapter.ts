@@ -917,6 +917,13 @@ export function buildRealPanelDeps({
     });
   };
 
+  // ONE real cipher pair for the whole function — both the top-level
+  // `cryptoSeam` field below (for `RestoreCodexWizard`) and `backupCodex`'s
+  // own internal construction reference THIS SAME object, never two
+  // independently-constructed-but-identical literals (review finding,
+  // permaweb-restore-unlock-and-inject).
+  const cryptoSeam: CryptoSeam = { encrypt: encryptStringV2, decrypt: smartDecrypt };
+
   return {
     address: ownerAddress,
 
@@ -1252,6 +1259,13 @@ export function buildRealPanelDeps({
     // worker file needed for `RestoreCodexWizard`'s own address-derivation
     // step.
     deriveAddressWorkerFactory: createKeygenWorker,
+    // `permaweb-restore-unlock-and-inject` T4: the SAME real cipher pair
+    // `backupCodex`'s own internal `cryptoSeam` (below) references — ONE
+    // object, declared once above `return {`, not two independently-built
+    // literals — exposed here, at the top level of the returned
+    // `ArweavePanelDeps`, because `RestoreCodexWizard` needs it directly as
+    // a prop, not just inside a closure this file already owns.
+    cryptoSeam,
     backupCodex: async (
       payload: string,
       pins?: { masterSeedPin?: string; standardApolloPin?: string },
@@ -1331,7 +1345,9 @@ export function buildRealPanelDeps({
         );
       }
 
-      const cryptoSeam: CryptoSeam = { encrypt: encryptStringV2, decrypt: smartDecrypt };
+      // `cryptoSeam` here is the SAME object declared once above this
+      // function's own `return {` — closed over, not re-built (review
+      // finding, permaweb-restore-unlock-and-inject).
       // `permaweb-pin-protection` T4: only pass a `pinKeygenWorkerFactory`
       // when at least one source is actually PIN'd — `backupCodexToLibrary`
       // (`BackupCodexToLibraryOptions.pinKeygenWorkerFactory`'s own doc

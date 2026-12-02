@@ -99,6 +99,54 @@ vi.mock("@ancientpantheon/codex-ouronet/components", async (importOriginal) => {
   };
 });
 
+/**
+ * `permaweb-restore-unlock-and-inject` T4 — mocks ONLY `RestoreCodexWizard`
+ * out of `./RestoreCodexWizard.js` (`CodexIdPage.tsx`'s own import path, the
+ * SAME relative specifier it uses), capturing the real `cryptoSeam`/
+ * `importRestoredCodex` props `CodexIdPage.tsx` constructs and hands it.
+ * Mirrors the `LegacyPrimeMigrationWizard` mock immediately above exactly —
+ * the wizard's OWN internal step-by-step UI (words -> derive -> query ->
+ * list -> fetch -> unlock -> password -> import) is already covered end to
+ * end by `restore-codex-wizard.test.tsx`; this file's job is only to prove
+ * `CodexIdPage.tsx` threads the real, host-injected seams through to it —
+ * not to re-drive the wizard's own flow a second time. Still renders the
+ * SAME `data-testid="restore-codex-wizard"` root the pre-existing
+ * `permaweb-restore-findability` T4 test below asserts on, so that test
+ * keeps passing unmodified.
+ */
+interface CapturedRestoreCodexWizardProps {
+  cryptoSeam: {
+    encrypt: (plaintext: string, password: string) => Promise<string>;
+    decrypt: (ciphertext: string, password: string) => Promise<string>;
+  };
+  importRestoredCodex: (plaintextExportJson: string, newPassword: string) => Promise<void>;
+}
+let capturedRestoreWizardProps: CapturedRestoreCodexWizardProps | null = null;
+vi.mock("../src/panel/RestoreCodexWizard", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    RestoreCodexWizard: (props: CapturedRestoreCodexWizardProps) => {
+      capturedRestoreWizardProps = props;
+      return <div data-testid="restore-codex-wizard" />;
+    },
+  };
+});
+
+/**
+ * `permaweb-restore-unlock-and-inject` T4 — a REAL-SHAPED but FAKE
+ * `cryptoSeam`, standing in for the real `{encryptStringV2, smartDecrypt}`
+ * pair `realArweaveAdapter.ts` injects (`codex-arweave` has no dependency on
+ * the real cipher package — confirmed empty in its `package.json` — so this
+ * test, like every other test in this file, never imports it directly; the
+ * SAME reason `deriveAddressWorkerFactory`'s own fake below never imports
+ * `createKeygenWorker`). Named distinctly so the integration test can assert
+ * `CodexIdPage.tsx` forwards THESE exact function references, unchanged —
+ * never its own throwing placeholder.
+ */
+const fakeCryptoSeamEncrypt = vi.fn(async (plaintext: string) => `enc(${plaintext})`);
+const fakeCryptoSeamDecrypt = vi.fn(async (ciphertext: string) => ciphertext);
+
 const ARWEAVE_ADDRESS = "tzXauR_QBlPW3ZRey3xBzaiDqPqLfiqWk1SWmk2BjM4";
 const fixtureJwk = throwawayKeyfile as unknown as ArweaveJwk;
 const fakePool = { pick: () => ARWEAVE_ADDRESS } as unknown as GatewayPool;
@@ -161,6 +209,11 @@ function makeDeps(overrides: Partial<ArweavePanelDeps> = {}): ArweavePanelDeps {
     // worker-factory seam — same fake shape `openWizard`'s own
     // `workerFactory` override already uses elsewhere in this file.
     deriveAddressWorkerFactory: vi.fn(() => ({}) as unknown as Worker),
+    // `permaweb-restore-unlock-and-inject` T4: `RestoreCodexWizard`'s own
+    // injected real-cipher seam — see `fakeCryptoSeamEncrypt`/
+    // `fakeCryptoSeamDecrypt`'s own doc comment above for why these are
+    // fakes, not the real `encryptStringV2`/`smartDecrypt`.
+    cryptoSeam: { encrypt: fakeCryptoSeamEncrypt, decrypt: fakeCryptoSeamDecrypt },
     listLibrary: vi.fn(async () => libraryRows),
     openUrl: vi.fn((id: string) => `https://arweave.net/${id}`),
     rebuildLibrary: vi.fn(async () => {}),
@@ -471,6 +524,67 @@ describe("ArweavePanel — the 'Codex ID' tab", () => {
     const modal = screen.getByTestId("restore-codex-wizard-modal");
     expect(modal).toBeInTheDocument();
     expect(within(modal).getByTestId("restore-codex-wizard")).toBeInTheDocument();
+  });
+
+  // `permaweb-restore-unlock-and-inject` T4 — the one behavioral,
+  // cross-package integration test this topic's plan requires: proving
+  // `CodexIdPage.tsx` genuinely threads `deps.cryptoSeam` through to
+  // `RestoreCodexWizard` (never falling back to its own throwing
+  // placeholder) AND that the `importRestoredCodex` prop it hands the
+  // wizard reaches the REAL `@ancientpantheon/codex-ouronet` store action —
+  // not a mock, not a no-op — by actually calling it with a minimal valid
+  // "1.3" export fixture against a real, empty store and observing the
+  // store's own `kadenaSeeds` populate. `RestoreCodexWizard`'s own internal
+  // UI (words -> ... -> unlock -> password -> import) is mocked out above
+  // (see that mock's own doc comment for why) — this test's job is only the
+  // wiring, matching every other test in this file.
+  it("`permaweb-restore-unlock-and-inject` T4: CodexIdPage threads the real cryptoSeam + importRestoredCodex through to RestoreCodexWizard, and importRestoredCodex reaches the real codex-ouronet store action end to end", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByTestId("arweave-subtab-codex-id"));
+    fireEvent.click(screen.getByTestId("restore-codex-wizard-open"));
+
+    expect(screen.getByTestId("restore-codex-wizard-modal")).toBeInTheDocument();
+    expect(capturedRestoreWizardProps).not.toBeNull();
+    // By reference, not structurally — proves the REAL seam was forwarded
+    // unchanged, never reconstructed and never the throwing fallback this
+    // task's own text calls for when no `cryptoSeam` is wired.
+    expect(capturedRestoreWizardProps!.cryptoSeam.encrypt).toBe(fakeCryptoSeamEncrypt);
+    expect(capturedRestoreWizardProps!.cryptoSeam.decrypt).toBe(fakeCryptoSeamDecrypt);
+
+    // A real, empty codex (the `MemoryCodexAdapter` `renderPanel` wires up —
+    // nothing stamped in it) — the `importRestoredCodex` store action's own
+    // "refuse on non-empty" guard would otherwise block this.
+    expect(capturedStore!.getState().kadenaSeeds).toEqual([]);
+
+    const minimalV13Export = JSON.stringify({
+      version: "1.3",
+      exportedAt: "2020-01-01T00:00:00.000Z",
+      kadenaWallets: [
+        {
+          id: "kadena-seed-t4",
+          seedType: "stoic",
+          version: "1.0",
+          index: 0,
+          secret: "plaintext-kadena-seed-words-t4",
+          main: "deadbeef",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          accounts: [],
+          isPrime: true,
+        },
+      ],
+      ouronetWallets: [],
+      addressBook: [],
+      uiSettings: { dockPosition: "left" },
+    });
+
+    await act(async () => {
+      await capturedRestoreWizardProps!.importRestoredCodex(minimalV13Export, "new-password-t4");
+    });
+
+    // Reaches the REAL store action — a mock or no-op fallback would leave
+    // this empty.
+    expect(capturedStore!.getState().kadenaSeeds).toHaveLength(1);
+    expect(capturedStore!.getState().kadenaSeeds[0]!.id).toBe("kadena-seed-t4");
   });
 
   it("the 'back up this codex' coming-soon button is GONE — the backup action is real now, not disabled/coming-soon (arweave-codex-id-backup-live)", () => {

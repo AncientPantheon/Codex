@@ -1687,6 +1687,34 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
                 );
               })
             }
+            // `cryptoSeam` is an OPTIONAL `ArweavePanelDeps` seam (see that
+            // field's own doc comment for why) — same "unarmed seam refuses
+            // loudly" convention as `deriveAddressWorkerFactory` above, but
+            // shaped as an object whose methods throw on CALL (never at
+            // access time) since `cryptoSeam` itself is data, not a factory
+            // function.
+            cryptoSeam={
+              deps.cryptoSeam ?? {
+                encrypt: async () => {
+                  throw new Error("RestoreCodexWizard: no cryptoSeam is wired for this host.");
+                },
+                decrypt: async () => {
+                  throw new Error("RestoreCodexWizard: no cryptoSeam is wired for this host.");
+                },
+              }
+            }
+            // Read off this file's EXISTING `useCodexStoreOptional()` handle
+            // (`codexStore`, declared above) rather than a second store hook
+            // call. Same "unarmed seam refuses loudly" discipline as
+            // `deriveAddressWorkerFactory` immediately above: an absent
+            // store (no `<CodexProvider>` ancestor) gets a throwing
+            // fallback closure, never a silent no-op.
+            importRestoredCodex={
+              codexStore?.getState().actions.importRestoredCodex ??
+              (async () => {
+                throw new Error("RestoreCodexWizard: no codex store is wired for this host.");
+              })
+            }
           />
         </CodexModalShell>
       ) : null}
