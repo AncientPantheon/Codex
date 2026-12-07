@@ -1,0 +1,23 @@
+{
+  "name": "@ancientpantheon/local-permaweb-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Standalone local HTTP server speaking Arweave's real gateway wire protocol, backed by persistent per-transaction disk storage — a testbed for exercising Codex's real upload/restore paths without mainnet AR.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ancientpantheon/arweave-core": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.0",
+    "typescript": "^5.7.2",
+    "vitest": "^4.1.0"
+  }
+}

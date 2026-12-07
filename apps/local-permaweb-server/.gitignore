@@ -1,0 +1,4 @@
+# Persistent per-transaction disk storage (storage.ts) — local testbed state,
+# never committed. The root .gitignore already covers node_modules/, dist/,
+# build output, etc.; this app has no own convention beyond its data dir.
+.data/
