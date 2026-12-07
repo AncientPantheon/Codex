@@ -71,6 +71,8 @@ import {
   STOA_AUTONOMIC_OURONETGASSTATION,
 } from "@ouronet/ouronet-core/constants";
 import { buildRegisterStoicTagPactCodeLive as buildRegisterStoicTagPactCode } from "../stoicTagExecOps.js";
+import { openBatch, closeBatch, abandonBatch } from "../execute/signedBatch.js";
+import { preflightSigned, type PreflightOutcome } from "../execute/preflight.js";
 import { mayComeWithDeimal } from "@stoachain/stoa-core/pact";
 import { classifyPaymentKey, buildCodexPubSet } from "@stoachain/stoa-core/guard";
 import type { IKeyset } from "@stoachain/stoa-core/guard";
@@ -156,6 +158,15 @@ export default function RegisterStoicTagModal({
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [resolvedManualKeys, setResolvedManualKeys] = useState<Record<string, string>>({});
   const [isProcessing, setIsProcessing] = useState(false);
+
+  // ── Verify-without-sending (docs/work/zbom-verify-without-sending/) — the
+  //    SAME shape SigningZone's own `verify.state` prop expects. ──
+  const [verifyState, setVerifyState] = useState<
+    | null
+    | { phase: "running" }
+    | { phase: "error"; message: string }
+    | { phase: "done"; outcome: PreflightOutcome }
+  >(null);
 
   // ── Resolved account guard (for AuthPathZone — Smart accounts only).
   //    account.guard is an UNRESOLVED keyset-ref object; getStoaChainAccountGuard
@@ -311,6 +322,7 @@ export default function RegisterStoicTagModal({
     setLoadingInfo(false);
     setResolvedManualKeys({});
     setIsProcessing(false);
+    setVerifyState(null);
     setResolvedPatronGuard(null);
     setPatronGuardLoaded(false);
     setResolvedAccountGuard(null);
@@ -415,16 +427,38 @@ export default function RegisterStoicTagModal({
 
   const accountGuard = resolvedAccountGuard as IKeyset | null;
 
-  async function handleExecute() {
+  async function handleExecute(opts?: { verifyOnly?: boolean }) {
+    const verifyOnly = opts?.verifyOnly === true;
     if (!canExecute || !patronAccount || !paymentKeyAddr || !resolvedPatronGuard) return;
     const finalPatronGuard: IKeyset = resolvedPatronGuard;
     // Smart accounts resolve their OR-of-3 in the AuthPathZone; without a
     // chosen key-based branch there is nothing to sign with.
     if (isSmart && !authSelection.chosenKeyset) return;
     setIsProcessing(true);
+    if (verifyOnly) setVerifyState({ phase: "running" });
     const _tx = txPending("Register StoicTag");
+    // Tracks whether THIS call's own openBatch() succeeded — abandonBatch()
+    // in `finally` below must only run when that is true. `signedBatch.ts`'s
+    // module-singleton batch has no owner concept of its own: if a second,
+    // concurrent verify-only call (e.g. this same facility in another modal,
+    // or ForeignChainsWiring's createRecordArweaveUpload) is already holding
+    // the batch open, THIS call's own openBatch() throws below — and without
+    // this flag, the unconditional abandonBatch() in `finally` would still
+    // run and wipe out that OTHER, legitimately open batch instead of this
+    // (never-opened) one.
+    let openedBatch = false;
     try {
-      if (!(await ensureCodexUnlocked())) { _tx.fail("Authentication required"); return; }
+      if (!(await ensureCodexUnlocked())) {
+        _tx.fail("Authentication required");
+        // A plain `return`, not a `throw` — the `catch` block below (the
+        // only other place that resets `verifyState`) never runs for this
+        // path, so a cancelled/failed unlock during a verify would
+        // otherwise leave `verifyState` stuck at `{phase:"running"}`
+        // forever (the Verify button permanently disabled/"Verifying…"
+        // until the modal is closed and reopened).
+        if (verifyOnly) setVerifyState({ phase: "error", message: "Authentication required" });
+        return;
+      }
 
       // Pre-resolve the patron's payment key — strategy treats it as the
       // coin.TRANSFER spender (extraSigner), not a guard key.
@@ -451,6 +485,15 @@ export default function RegisterStoicTagModal({
       // Standard accounts (Ѻ.) pass their own resolved guard directly.
       const accountAuthGuard: IKeyset = (isSmart ? authSelection.chosenKeyset : accountGuard) as IKeyset;
 
+      // Verify-without-sending: open the batch BEFORE the real execute() call
+      // below — its own build-closure/guards/paymentKey/extraSigners
+      // construction is completely unchanged, the same real call. While the
+      // batch is open, resolverProvider.ts's batch-aware client captures the
+      // signed command instead of broadcasting it.
+      if (verifyOnly) {
+        openBatch();
+        openedBatch = true;
+      }
       const { requestKey } = await execute({
         build: ({ gasLimit, capsKeyPub, guardPubs, gasPrice, creationTime }: { gasLimit: number; capsKeyPub: string; guardPubs: string[]; gasPrice: number; creationTime: number }) => {
           let builder = Pact.builder
@@ -484,13 +527,31 @@ export default function RegisterStoicTagModal({
         extraSigners: [paymentKP],
       } as any);
 
+      if (verifyOnly) {
+        // Nothing was sent — the signed command was CAPTURED above, not
+        // broadcast. Hand it to the real node's own preflight path and never
+        // reach the submitted/onSuccess/onClose post-tx cascade below.
+        const captured = closeBatch();
+        const outcome = await preflightSigned(captured[0].signed);
+        setVerifyState({ phase: "done", outcome });
+        return;
+      }
+
       _tx.submitted(requestKey);
       onClose();
     } catch (e: any) {
       console.error("[RegisterStoicTag handleExecute]", e);
       _tx.fail(e?.message ?? "Failed");
+      if (verifyOnly) setVerifyState({ phase: "error", message: e?.message ?? "Failed" });
     } finally {
       setIsProcessing(false);
+      // Gated on `openedBatch`, not `verifyOnly`: a verify that throws
+      // between openBatch() and closeBatch() (e.g. a cancelled password
+      // prompt) must never leave a batch open for a LATER real Execute to be
+      // silently captured instead of sent — but a verify whose OWN
+      // openBatch() call threw (because a DIFFERENT, still in-flight verify
+      // already owns the batch) must not abandon that other call's batch.
+      if (openedBatch) abandonBatch();
     }
   }
 
@@ -692,6 +753,11 @@ export default function RegisterStoicTagModal({
           stoaChainNeed={stoaCost}
           stoaChainReceivers={receivers}
           stoaChainAmounts={amounts.map((a) => String(mayComeWithDeimal(a)))}
+          verify={{
+            state: verifyState,
+            onVerify: () => { void handleExecute({ verifyOnly: true }); },
+            disabled: blockerReason,
+          }}
         />
       </ZbomLayout>
     </ZbomModalFrame>

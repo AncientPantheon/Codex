@@ -42,6 +42,13 @@
  * `liveCollectUnstakeChainEdge` and `liveDefineKeysetChainEdge`, which
  * DELEGATE to `liveNativeStoaChainEdge` rather than naming `getFailoverClient`
  * a second and third time: one place in this directory reaches the network.
+ *
+ * `signedBatch.ts`/`preflight.ts` (docs/work/zbom-verify-without-sending/) are
+ * the "verify without sending" mechanism: `openBatch()`/`captureSigned()`/
+ * `closeBatch()`/`abandonBatch()`/`isCollecting()` and `preflightSigned()`.
+ * Re-exported here (not a new subpath) so both the ZBOM modals and headless
+ * callers (e.g. codex-playground's `createRecordArweaveUpload`) reach them
+ * through this package's existing `./zbom` barrel.
  */
 
 export * from "./awaitConfirmation.js";
@@ -53,3 +60,5 @@ export * from "./collectUnstakeUrStoa.js";
 export * from "./rotateOps.js";
 export * from "./defineKeysetOps.js";
 export * from "./engine.js";
+export * from "./signedBatch.js";
+export * from "./preflight.js";

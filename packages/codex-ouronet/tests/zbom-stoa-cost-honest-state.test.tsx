@@ -240,11 +240,33 @@ describe("Add StoicTag — an unreadable cost refuses to become a signable zero"
     );
     await type("type your StoicTag…", "Ionel");
     // The button label IS the blocker reason on this screen — the user is told
-    // why, not just stopped.
-    const label = await waitFor(() => screen.getByText(STOA_COST_UNREADABLE_BLOCKER));
-    const button = label.closest("button");
-    expect(button).not.toBeNull();
-    expect((button as HTMLButtonElement).disabled).toBe(true);
+    // why, not just stopped. `getAllByText` (not `getByText`): the "Verify
+    // without sending" control (docs/work/zbom-verify-without-sending/)
+    // shares the SAME blocker reason as its own disabled label/title, so
+    // more than one element can legitimately carry this exact text now —
+    // every one of them must still sit inside a disabled button.
+    const labels = await waitFor(() => screen.getAllByText(STOA_COST_UNREADABLE_BLOCKER));
+    // Exactly two: the Execute CTA and the Verify CTA. Pinning the count (not
+    // just >0) catches either one losing its honest-state label — a loose
+    // lower bound would still pass if only one of the two kept working.
+    expect(labels.length).toBe(2);
+    for (const label of labels) {
+      const button = label.closest("button");
+      expect(button).not.toBeNull();
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+    }
+
+    // Specifically the EXECUTE button, not just "some disabled button
+    // somewhere" — `ZbomLayout`'s `ExecuteZone` button carries
+    // `data-testid="zbom-execute-button"` (matching that file's own
+    // `papyrus-badge*` test-id convention); the Verify CTA (`SigningZone`)
+    // has no test-id at all. A regression that broke only the Execute
+    // button's labeling — while Verify kept working via the same
+    // `blockerReason` wiring — would leave this `undefined` even though the
+    // loop above still passes.
+    const executeButton = screen.getByTestId("zbom-execute-button");
+    expect(labels.map((label) => label.closest("button"))).toContain(executeButton);
+    expect((executeButton as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("a conformant block on the same screen is NOT blocked by this reason", async () => {

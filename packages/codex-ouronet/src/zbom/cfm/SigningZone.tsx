@@ -102,6 +102,47 @@ export interface SigningZoneProps {
   stoaChainNeed?: number;
   stoaChainReceivers?: string[];
   stoaChainAmounts?: string[];
+  /**
+   * FACILITY #21 — VERIFY WITHOUT SENDING. Absent on every caller that does
+   * not want it, so the zone is unchanged for all of them (today, all 12
+   * real modals that mount this zone).
+   *
+   * Ported from OuronetUI's own `SigningZoneProps.verify` contract: this
+   * signs the REAL transaction and runs it through a node's own
+   * `/local?preflight=true&signatureVerification=true` path — gas buy and
+   * signature verification included — and broadcasts nothing. That is a
+   * strictly stronger statement than the signer-row guard analysis above
+   * it, which only asks "is this guard satisfied," never "would the chain
+   * actually accept this."
+   */
+  verify?: {
+    state:
+      | null
+      | { phase: "running" }
+      | { phase: "error"; message: string }
+      | {
+          phase: "done";
+          outcome: {
+            ok: boolean;
+            gas: number | null;
+            error: string | null;
+            warnings: string[];
+            requestKey: string;
+            /**
+             * Did the node actually verify signatures and meter gas, or
+             * quietly serve a dirty read instead? Required, not optional —
+             * rendering the stronger "chain accepts this" claim requires
+             * PROOF a real preflight ran, not just the absence of a signal
+             * either way. `preflightSigned`'s own `PreflightOutcome` always
+             * carries this field, so every real caller has it for free.
+             */
+            realPreflight: boolean;
+          };
+        };
+    onVerify: () => void;
+    /** Why it cannot be run right now — the same reasons Execute is refused. */
+    disabled?: string | null;
+  };
 }
 
 export function SigningZone({
@@ -112,6 +153,7 @@ export function SigningZone({
   stoaChainNeed = 0,
   stoaChainReceivers = [],
   stoaChainAmounts = [],
+  verify,
 }: SigningZoneProps) {
   const { kadena: kadenaSeeds, stoaChainAccounts } = useWallet();
   const [signingTab, setSigningTab]             = useState<SigningTab>("signing");
@@ -381,6 +423,94 @@ export function SigningZone({
         )}
       </div>
       </>
+      )}
+
+      {/**
+        * ── VERIFY WITHOUT SENDING ── facility #21.
+        *
+        * Sits OUTSIDE the `zone3Open` toggle (visible whether Zone 3 is
+        * collapsed or expanded), the same way OuronetUI's own SigningZone
+        * places it — the question "would the chain accept this" is
+        * independent of whether the guard-analysis detail happens to be
+        * showing.
+        */}
+      {verify && (
+        <div style={{ borderTop: "1px solid #1a1a1a", marginTop: "12px", paddingTop: "12px", padding: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={verify.disabled ? undefined : verify.onVerify}
+              disabled={!!verify.disabled || verify.state?.phase === "running"}
+              title={verify.disabled ?? "Signs it and asks the chain to validate it. Sends nothing."}
+              style={{
+                fontSize: "11px",
+                fontWeight: "bold",
+                borderRadius: "6px",
+                padding: "6px 12px",
+                backgroundColor: verify.disabled ? "#141414" : "#1d3347",
+                color: verify.disabled ? "#444" : "#9ec9e8",
+                border: "none",
+                cursor: verify.disabled || verify.state?.phase === "running" ? "not-allowed" : "pointer",
+              }}
+            >
+              {verify.disabled
+                ?? (verify.state?.phase === "running" ? "Verifying against the chain…" : "Verify without sending")}
+            </button>
+            <span style={{ fontSize: "9px", color: "#555" }}>
+              signs it, validates it as a miner would, broadcasts nothing
+            </span>
+          </div>
+
+          {verify.state?.phase === "error" && (
+            <div style={{ marginTop: "8px", fontSize: "10px", color: "#f0a0a0" }}>
+              Could not verify: {verify.state.message}
+            </div>
+          )}
+
+          {verify.state?.phase === "done" && (
+            <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ fontSize: "11px", color: verify.state.outcome.ok ? "#7ee2a0" : "#f0a0a0" }}>
+                {verify.state.outcome.ok
+                  ? "✓ The chain accepts this transaction."
+                  : "✗ The chain would REFUSE this transaction."}
+                {verify.state.outcome.gas != null && (
+                  <span style={{ color: "#555" }}>
+                    {" "}· {verify.state.outcome.gas.toLocaleString()} gas
+                  </span>
+                )}
+              </div>
+              {/* The node silently skipped signature verification/gas
+                  metering and answered with a plain dirty read instead of a
+                  real preflight — true of EITHER verdict, not just
+                  acceptance: an unverified REFUSAL overstates "the chain
+                  would refuse this" exactly as much as an unverified
+                  acceptance overstates "the chain accepts this." */}
+              {!verify.state.outcome.realPreflight && (
+                <div style={{ fontSize: "9px", color: "#e8c547" }}>
+                  Dirty-read only — this node did not verify signatures or meter gas.
+                </div>
+              )}
+              {/* THE CHAIN'S OWN SENTENCE, never a paraphrase. */}
+              {verify.state.outcome.error && (
+                <div style={{ fontSize: "10px", fontFamily: "monospace", color: "#f0a0a0" }}>
+                  {verify.state.outcome.error}
+                </div>
+              )}
+              {verify.state.outcome.warnings.length > 0 && (
+                <div style={{ fontSize: "10px", color: "#e8c547" }}>
+                  {verify.state.outcome.warnings.length} warning(s):{" "}
+                  {verify.state.outcome.warnings.join(" · ")}
+                </div>
+              )}
+              {verify.state.outcome.ok && (
+                <div style={{ fontSize: "9px", color: "#4a4a4a" }}>
+                  Valid against the chain as it is now. Nothing was sent — request key would
+                  be {verify.state.outcome.requestKey.slice(0, 12)}…
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

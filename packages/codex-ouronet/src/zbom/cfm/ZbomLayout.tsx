@@ -162,6 +162,7 @@ function ExecuteZone({ btn }: { btn: ZbomExecuteButtonProps }) {
     <div className="py-1.5 flex-shrink-0">
       <button
         type="button"
+        data-testid="zbom-execute-button"
         className="w-full py-2 px-4 rounded-lg text-sm font-bold transition-colors btn-aura-tx"
         style={{
           backgroundColor: btn.bgColor,

@@ -23,6 +23,7 @@ import { setNodeConfig } from "@stoachain/stoa-core/network";
 import type { IKadenaKeypair as IStoaChainKeypair } from "@stoachain/stoa-core/signing";
 
 import type { CodexStore } from "../state/index.js";
+import { captureSigned, isCollecting } from "../zbom/execute/signedBatch.js";
 import { InternalCodexResolver } from "./InternalCodexResolver.js";
 
 /** Options the strategy builder accepts — the node-selection + foreign-key
@@ -103,7 +104,29 @@ export function createOuronetResolverProvider(
 
       const pactClient =
         options.clientOverride ?? createClient(getPactUrl(STOACHAIN_CHAIN_ID));
-      return new CodexSigningStrategy(strategyResolver, pactClient as never);
+
+      // Verify-without-sending seam (docs/work/zbom-verify-without-sending/):
+      // this is the ONLY place, across the whole app, where a real
+      // `pactClient` is built and handed to `CodexSigningStrategy` — so this
+      // is the seam to wrap, not the shared package, not every modal. Every
+      // method passes through verbatim EXCEPT `submit`: while a verify's
+      // batch is open, capture the signed command and hand back its own
+      // hash as the request key instead of broadcasting, so a verify's
+      // simulation/gas-calibration/signing all run through the exact same
+      // client a real send would — only the final broadcast step differs.
+      // Applies regardless of whether `pactClient` is the real default or a
+      // test-injected `clientOverride`, so an injected fake gets the same
+      // batch-awareness a real client does.
+      const realClient = pactClient as { submit: (signed: unknown) => Promise<unknown> };
+      const batchAwareClient = {
+        ...(realClient as object),
+        submit: async (signed: unknown) =>
+          isCollecting()
+            ? { requestKey: captureSigned(signed as never) }
+            : realClient.submit(signed),
+      };
+
+      return new CodexSigningStrategy(strategyResolver, batchAwareClient as never);
     },
   };
 }
