@@ -67,10 +67,17 @@ import {
 } from "@ancientpantheon/codex-ouronet/hooks";
 import type { SignTransactionView } from "@ancientpantheon/codex-ouronet/hooks";
 import { useCodexStore } from "@ancientpantheon/codex-ouronet/provider";
+import { verifyCodexPassword } from "@ancientpantheon/codex-ouronet/rekey";
+import type { CodexSnapshot } from "@ancientpantheon/codex-ouronet/types";
 import { curveOf } from "@ancientpantheon/codex-ouronet/codex-identity";
 import {
   buildRecordArweaveUploadPactCode,
   isCodexIdentityRegisteredOnChain,
+  openBatch,
+  closeBatch,
+  abandonBatch,
+  preflightSigned,
+  type PreflightOutcome,
 } from "@ancientpantheon/codex-ouronet/zbom";
 import type {
   AddressBookEntry,
@@ -663,6 +670,23 @@ export function createSeedKeyDeleter({
  * second "find the prime" query. `execute` is `useSignTransaction().execute`,
  * the SAME CFM strategy wrapper `RegisterStoicTagModal.tsx`'s own
  * `handleExecute` drives.
+ *
+ * `docs/work/zbom-verify-without-sending/` Pass 1: the returned function
+ * also accepts an optional `verifyOnly` — when true, it wraps the SAME
+ * `execute({build, guards})` call the same way `RegisterStoicTagModal.tsx`'s
+ * own `handleExecute` does (`openBatch()` before, `closeBatch()` +
+ * `preflightSigned()` after, `abandonBatch()` in `finally` GATED on
+ * `openedBatch` — this call's own `openBatch()` having actually succeeded —
+ * not on `verifyOnly` alone, so a verify that throws mid-build can never
+ * leave a batch open for a later real call, AND a losing `openBatch()`
+ * attempt (because a DIFFERENT, still in-flight caller already owns the
+ * batch) can never abandon that other caller's batch) and RESOLVES the
+ * `PreflightOutcome` instead of `void`.
+ * Nothing was actually sent; a `void`-returning no-op guard above (no
+ * identity / not registered / no prime account / no guard) stays a no-op
+ * either way — there is nothing to verify when there is nothing to send.
+ * No UI calls this with `verifyOnly: true` yet (Pass 1 scope) — a working,
+ * tested, programmatic capability only.
  */
 export function createRecordArweaveUpload({
   getCodexIdentity,
@@ -674,8 +698,12 @@ export function createRecordArweaveUpload({
   getCodexGuardPublic: () => string | null;
   ouronetAccounts: readonly ArweaveSeedAccountSource[];
   execute: SignTransactionView["execute"];
-}): (params: { arweaveTxId: string; uploadedBytes: number }) => Promise<void> {
-  return async ({ arweaveTxId, uploadedBytes }): Promise<void> => {
+}): (params: {
+  arweaveTxId: string;
+  uploadedBytes: number;
+  verifyOnly?: boolean;
+}) => Promise<PreflightOutcome | void> {
+  return async ({ arweaveTxId, uploadedBytes, verifyOnly }): Promise<PreflightOutcome | void> => {
     // (1) No identity at all — nothing to record against.
     const identity = getCodexIdentity();
     if (identity === null) return;
@@ -709,38 +737,66 @@ export function createRecordArweaveUpload({
     // `handleExecute` uses, minus `paymentKey`/`extraSigners` —
     // `C_RecordArweaveUpload` carries no coin transfer, only the codex's
     // own guard signs.
-    await execute({
-      build: ({
-        gasLimit,
-        capsKeyPub,
-        guardPubs,
-        gasPrice,
-        creationTime,
-      }: {
-        gasLimit: number;
-        capsKeyPub: string;
-        guardPubs: string[];
-        gasPrice: number;
-        creationTime: number;
-      }) => {
-        let builder = Pact.builder
-          .execution(pactCode)
-          .setMeta({
-            senderAccount: STOA_AUTONOMIC_OURONETGASSTATION,
-            creationTime,
-            chainId: STOACHAIN_CHAIN_ID,
-            gasLimit,
-            gasPrice,
-          })
-          .setNetworkId(STOACHAIN_NETWORK)
-          .addSigner(capsKeyPub, (w: any) => [
-            w(`${STOACHAIN_NAMESPACE}.DALOS.GAS_PAYER`, "", { int: 0 }, { decimal: "0.0" }),
-          ]);
-        for (const gp of guardPubs) builder = (builder as any).addSigner(gp);
-        return (builder as any).createTransaction();
-      },
-      guards: [{ keys: [guardPub], pred: "keys-all" }],
-    } as any);
+    //
+    // Verify-without-sending: open the batch BEFORE this execute() call —
+    // the call itself is COMPLETELY UNCHANGED, the same real build/guards.
+    // `openedBatch` tracks whether THIS call's own openBatch() succeeded:
+    // `abandonBatch()` in `finally` below is gated on it, not on
+    // `verifyOnly`, so a verify that throws mid-build can never leave a
+    // batch open for a later real call to be silently captured instead of
+    // sent — but a verify whose OWN openBatch() threw (because a DIFFERENT,
+    // still in-flight verify elsewhere already owns the module-singleton
+    // batch — e.g. a concurrent ZBOM modal's own "Verify without sending")
+    // must not abandon that other call's batch. Mirrors the identical fix
+    // in RegisterStoicTagModal.tsx's handleExecute.
+    let openedBatch = false;
+    if (verifyOnly) {
+      openBatch();
+      openedBatch = true;
+    }
+    try {
+      await execute({
+        build: ({
+          gasLimit,
+          capsKeyPub,
+          guardPubs,
+          gasPrice,
+          creationTime,
+        }: {
+          gasLimit: number;
+          capsKeyPub: string;
+          guardPubs: string[];
+          gasPrice: number;
+          creationTime: number;
+        }) => {
+          let builder = Pact.builder
+            .execution(pactCode)
+            .setMeta({
+              senderAccount: STOA_AUTONOMIC_OURONETGASSTATION,
+              creationTime,
+              chainId: STOACHAIN_CHAIN_ID,
+              gasLimit,
+              gasPrice,
+            })
+            .setNetworkId(STOACHAIN_NETWORK)
+            .addSigner(capsKeyPub, (w: any) => [
+              w(`${STOACHAIN_NAMESPACE}.DALOS.GAS_PAYER`, "", { int: 0 }, { decimal: "0.0" }),
+            ]);
+          for (const gp of guardPubs) builder = (builder as any).addSigner(gp);
+          return (builder as any).createTransaction();
+        },
+        guards: [{ keys: [guardPub], pred: "keys-all" }],
+      } as any);
+
+      if (verifyOnly) {
+        // Nothing was sent — the signed command was CAPTURED above, not
+        // broadcast. Hand it to the real node's own preflight path.
+        const captured = closeBatch();
+        return await preflightSigned(captured[0].signed);
+      }
+    } finally {
+      if (openedBatch) abandonBatch();
+    }
   };
 }
 
@@ -879,6 +935,27 @@ export interface BuildArweaveWiringOptions {
    *  confirm-time, never at mount/render time, so a backup always captures
    *  whatever's true at the moment of the click. Without it, both modes'
    *  `backupCodex` fall back to their own unarmed/placeholder behavior. */
+  /** `codex-backup-preflight-and-progress` T7 — whether the codex is locked,
+   *  and the validated unlock the backup wizard's pre-flight step calls.
+   *  Supplied by the hook below (which owns `useCodexAuth` + the store);
+   *  this builder is not a hook and cannot read them itself. */
+  isLocked?: boolean;
+  unlockCodex?: (password: string) => Promise<boolean>;
+  /** READ-ONLY scan surfaced on the backup screen, BEFORE the irreversible
+   *  operation — the discovery path. */
+  scanStaleSecrets?: (
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ) => Promise<{ stale: Array<{ slice: string; id?: string; field: string }>; checked: number }>;
+  /** Repairs secrets sealed under a previous password — forwarded to the
+   *  backup wizard's failure screen, which is where the owner finds out. */
+  resealStaleSecrets?: (
+    previousPassword: string,
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ) => Promise<{
+    repaired: Array<{ slice: string; id?: string; field: string }>;
+    stillStale: Array<{ slice: string; id?: string; field: string }>;
+    alreadyCurrent: number;
+  }>;
   getExportJson?: () => Promise<string>;
   /** Called after a codex-backup upload resolves — the caller's own
    *  `clearDirty()` store action belongs here. Threaded through to both
@@ -966,6 +1043,10 @@ export function buildArweaveWiring({
   getPassword,
   addForeignKey,
   deleteForeignKey,
+  isLocked,
+  unlockCodex,
+  resealStaleSecrets,
+  scanStaleSecrets,
   getExportJson,
   onBackupSuccess,
   onAccountUsedForEncryption,
@@ -1095,6 +1176,10 @@ export function buildArweaveWiring({
   // codex-local reads (no network, no funds), so the mode does not change them.
   const panelDeps: WiredArweavePanelDeps = {
     ...baseDeps,
+    isLocked,
+    unlockCodex,
+    resealStaleSecrets,
+    scanStaleSecrets,
     arweaveSeeds,
     onSeedDefined,
     watchedAddresses,
@@ -1230,7 +1315,32 @@ export function ForeignChainsWiring({
   // THROWS on a locked codex — the reveal seams convert that into their `null`
   // refusal, while the persist path lets it through so a key is never silently
   // "stored" nowhere.
-  const { getCurrentPassword, isLocked } = useCodexAuth();
+  const { getCurrentPassword, isLocked, authenticate } = useCodexAuth();
+
+  // `codex-backup-preflight-and-progress` T7: the backup wizard's pre-flight
+  // unlock. Owner-reported 2026-12-06 — the wizard ran an entire backup
+  // against a LOCKED codex and only failed at the very end, with a message
+  // that could not even separate "locked" from "a reveal broke". Validation
+  // lives HERE because this layer owns the keyring, so a typo is refused at
+  // the prompt instead of resurfacing ~20 s later as a crypto error.
+  // `authenticate` runs only once the password has been PROVEN to open this
+  // codex — never on the user's say-so, which is the flaw that cost a whole
+  // debugging session.
+  const unlockCodexForBackup = useCallback(
+    async (password: string): Promise<boolean> => {
+      const verdict = await verifyCodexPassword(
+        store.getState() as unknown as CodexSnapshot,
+        password,
+      );
+      // Only a DEFINITIVE "wrong" refuses. "indeterminate" (nothing in this
+      // codex to check against) must still unlock — see `verifyCodexPassword`'s
+      // own doc comment for why that asymmetry is deliberate.
+      if (verdict === "wrong") return false;
+      authenticate(password, 30);
+      return true;
+    },
+    [store, authenticate],
+  );
 
   // Option 2 of the define-seed flow: the codex's ACTIVATED dalos-curve accounts,
   // plus the unlock-gated reveal of the picked account's key material.
@@ -1250,16 +1360,23 @@ export function ForeignChainsWiring({
   // moment `backupCodex` actually fires it — see
   // {@link createRecordArweaveUpload}'s own doc comment.
   const { execute } = useSignTransaction();
-  const recordArweaveUpload = useMemo(
-    () =>
-      createRecordArweaveUpload({
-        getCodexIdentity: () => store.getState().actions.getCodexIdentity(),
-        getCodexGuardPublic: () => store.getState().actions.getCodexGuardPublic(),
-        ouronetAccounts,
-        execute,
-      }),
-    [store, ouronetAccounts, execute],
-  );
+  const recordArweaveUpload = useMemo(() => {
+    const record = createRecordArweaveUpload({
+      getCodexIdentity: () => store.getState().actions.getCodexIdentity(),
+      getCodexGuardPublic: () => store.getState().actions.getCodexGuardPublic(),
+      ouronetAccounts,
+      execute,
+    });
+    // `docs/work/zbom-verify-without-sending/` Pass 1: `record` can also
+    // resolve a `PreflightOutcome` when called with `verifyOnly: true`, but
+    // this prop plumbing (`buildRealPanelDeps`'s own `recordArweaveUpload`
+    // option) is `backupCodex`'s real, non-blocking recording call and has
+    // no UI trigger for `verifyOnly` in this pass — it never requests it, so
+    // this always resolves `void`, matching the downstream contract.
+    return async (params: { arweaveTxId: string; uploadedBytes: number }): Promise<void> => {
+      await record(params);
+    };
+  }, [store, ouronetAccounts, execute]);
 
   // Option 3: the codex's Chainweb seeds. Only id/label are mapped — the
   // mnemonic is decrypted LAZILY, for the one seed the user picks.
@@ -1470,6 +1587,13 @@ export function ForeignChainsWiring({
         deleteForeignKey: actions.deleteForeignKey,
         getExportJson,
         onBackupSuccess,
+        // `codex-backup-preflight-and-progress` T7: lock state + the
+        // VALIDATED unlock, so the backup wizard gates on an unlocked codex
+        // up front instead of discovering it at the end.
+        isLocked,
+        unlockCodex: unlockCodexForBackup,
+        resealStaleSecrets: actions.resealStaleCodexSecrets,
+        scanStaleSecrets: actions.scanStaleCodexSecrets,
         // `arweave-non-removable-account` T5: the dead-letter gap closed — the
         // REAL codex-ouronet store action, reached the SAME way `addForeignKey`/
         // `deleteForeignKey` above already are (the `actions` selector off the
@@ -1482,6 +1606,8 @@ export function ForeignChainsWiring({
         recordArweaveUpload,
       }),
     [
+      isLocked,
+      unlockCodexForBackup,
       mode,
       gatewayUrl,
       resolvedPool,

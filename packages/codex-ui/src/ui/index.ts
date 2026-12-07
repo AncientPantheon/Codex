@@ -95,7 +95,7 @@ export type { ExperimentalCurvesCardProps } from "./settings/ExperimentalCurvesC
 export { GasSettingsCard } from "./settings/GasSettingsCard.js";
 export type { GasSettingsCardProps } from "./settings/GasSettingsCard.js";
 export { NetworkSettingsCard } from "./settings/NetworkSettingsCard.js";
-export type { NetworkSettingsCardProps } from "./settings/NetworkSettingsCard.js";
+export type { NetworkSettingsCardProps, NetworkUrlPreset } from "./settings/NetworkSettingsCard.js";
 export { PythiaConnectorCard } from "./settings/PythiaConnectorCard.js";
 export type { PythiaConnectorCardProps } from "./settings/PythiaConnectorCard.js";
 export { PasswordCacheCard } from "./settings/PasswordCacheCard.js";

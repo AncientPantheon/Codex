@@ -282,14 +282,42 @@ type already proves exist. No other function outside `codex-core` gets this
 exemption; it exists here, and only here, because it reuses the codec
 internally rather than guessing at the shape from outside it.
 
-**The exact three fields, never a fourth, never fewer** (matching §2's
-table exactly):
+**Every codex-password ciphertext field in the envelope — never fewer.**
 
 | Field | Entry array |
 |---|---|
 | `arweaveSeeds[].secret` | `arweaveSeeds` (bare array) |
+| `arweaveSeeds[].wordsSecret` | `arweaveSeeds` (bare array) |
 | `foreignKeys.keys[].encryptedKeyfile` | `foreignKeys.keys` (inside the block) |
 | `pureKeypairs[].encryptedPrivateKey` | `pureKeypairs` (bare array) |
+| `kadenaWallets[].secret` | `kadenaWallets` (bare array) |
+| `kadenaWallets[].wordsSecret` | `kadenaWallets` (bare array) |
+| `ouronetWallets[].secret` | `ouronetWallets` (bare array) |
+| `ouronetWallets[].backup` | `ouronetWallets` (bare array) |
+
+> **2026-12-06 — this table used to read "the exact three fields, never a
+> fourth, never fewer" and listed only the first, third and fourth rows.**
+> That was wrong, and the error was not cosmetic. A scan of a real codex
+> export found 105 encrypted fields across the eight paths above; the backup
+> re-encrypted 6 of them. The other 99 travelled into the uploaded envelope
+> still sealed under the password the codex had AT UPLOAD TIME, so a restore
+> under a NEW password could not read them — and the next `rekeyCodex` would
+> SKIP all 99 (it keeps verbatim whatever it cannot decrypt), silently
+> producing a mixed-password codex whose failures surface much later as a
+> bare `AES-GCM auth-tag failure` from whichever operation happens to touch
+> one first.
+>
+> The last two slices are **consumer generics** in `codex-core`
+> (`StoaChainSeed = unknown`, `OuroAccount = unknown`), so the walker
+> addresses their secret fields BY NAME rather than by type. That is a
+> deliberate, documented exception to "core never names consumer fields",
+> made because the alternative — shipping backups that cannot be restored —
+> is worse.
+>
+> The list above is mirrored in code as the exported
+> `BACKUP_SECRET_FIELD_PATHS`, and
+> `codex-core/tests/backup-reencryption-coverage.test.ts` fails if this table
+> and that constant disagree, or if any marked secret field survives a walk.
 
 If a future change adds a fourth secret-ciphertext field anywhere in the
 envelope (per §5's Extension protocol), **this function's own three-path

@@ -39,6 +39,7 @@ import {
   GasSettingsCard,
   ObservationalCodexIdSettings,
   NetworkSettingsCard,
+  type NetworkUrlPreset,
   PythiaConnectorCard,
 } from "@ancientpantheon/codex-ui/ui";
 import type { CodexSettingsSubtab } from "@ancientpantheon/codex-ui/ui";
@@ -68,6 +69,11 @@ export interface CodexNetworkTabConfig {
   pythiaUrl: string;
   /** Called when the (unlocked) Pythia base-URL field is edited. */
   onSetPythiaUrl: (url: string) => void;
+  /** OPTIONAL known-endpoint presets per chain (e.g. real mainnet vs. a local
+   *  testbed) — forwarded verbatim to `NetworkSettingsCard`'s own `presets`
+   *  prop. A chain with no entry renders no dropdown; the host decides what,
+   *  if anything, is worth offering as a shortcut. */
+  presets?: Record<string, ReadonlyArray<NetworkUrlPreset>>;
   /** Read-only override (e.g. a non-admin user in a managed consumer). */
   locked?: boolean;
 }
@@ -303,6 +309,7 @@ export function CodexSettingsSection({
             model={network.model}
             onSetChainUrl={network.onSetChainUrl}
             urls={network.urls}
+            presets={network.presets}
             locked={network.locked}
           />
         </div>

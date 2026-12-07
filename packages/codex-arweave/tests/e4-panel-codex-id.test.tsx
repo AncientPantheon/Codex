@@ -149,7 +149,10 @@ const fakeCryptoSeamDecrypt = vi.fn(async (ciphertext: string) => ciphertext);
 
 const ARWEAVE_ADDRESS = "tzXauR_QBlPW3ZRey3xBzaiDqPqLfiqWk1SWmk2BjM4";
 const fixtureJwk = throwawayKeyfile as unknown as ArweaveJwk;
-const fakePool = { pick: () => ARWEAVE_ADDRESS } as unknown as GatewayPool;
+const fakePool = {
+  pick: () => ARWEAVE_ADDRESS,
+  getActiveEndpoint: () => "https://arweave.net",
+} as unknown as GatewayPool;
 
 function makeEntry(overrides: Partial<ForeignKeyEntry> = {}): ForeignKeyEntry {
   return {
@@ -623,7 +626,13 @@ describe("ArweavePanel — the 'Codex ID' tab", () => {
     const exportJson = '{"labels":["seed-1"],"ciphertext":"opaque-blob"}';
     const resultId = "aXcDefGhIjKlMnOpQrStUvWxYz0123456789_-ABCDE";
     const getExportJson = vi.fn(async () => exportJson);
-    const backupCodex = vi.fn(async (_json: string) => ({ id: resultId }));
+    const backupCodex = vi.fn(
+      async (
+        _json: string,
+        _pins?: { masterSeedPin?: string; standardApolloPin?: string },
+        _onEnvelopeProgress?: (done: number, total: number, stage: string) => void,
+      ) => ({ id: resultId }),
+    );
     renderPanel({
       getExportJson,
       backupCodex,
@@ -646,12 +655,16 @@ describe("ArweavePanel — the 'Codex ID' tab", () => {
     fireEvent.click(await within(modal).findByTestId("codex-backup-permanence-accept"));
     fireEvent.click(await within(modal).findByTestId("codex-backup-pin-continue"));
 
-    await waitFor(() =>
-      expect(backupCodex).toHaveBeenCalledWith(exportJson, {
+    await waitFor(() => {
+      // `backupCodex` gained a THIRD argument (the envelope-progress
+      // callback, 2026-12-06). Asserted positionally so this case keeps
+      // testing the PAYLOAD rather than the arity.
+      expect(backupCodex.mock.calls[0]![0]).toBe(exportJson);
+      expect(backupCodex.mock.calls[0]![1]).toEqual({
         masterSeedPin: undefined,
         standardApolloPin: undefined,
-      }),
-    );
+      });
+    });
     expect(getExportJson).toHaveBeenCalledTimes(1);
 
     const result = await within(modal).findByTestId("codex-backup-result");
@@ -708,12 +721,16 @@ describe("ArweavePanel — the 'Codex ID' tab", () => {
 
     fireEvent.click(await within(modal).findByTestId("codex-backup-pin-continue"));
 
-    await waitFor(() =>
-      expect(backupCodex).toHaveBeenCalledWith(exportJson, {
+    await waitFor(() => {
+      // `backupCodex` gained a THIRD argument (the envelope-progress
+      // callback, 2026-12-06). Asserted positionally so this case keeps
+      // testing the PAYLOAD rather than the arity.
+      expect(backupCodex.mock.calls[0]![0]).toBe(exportJson);
+      expect(backupCodex.mock.calls[0]![1]).toEqual({
         masterSeedPin: pin,
         standardApolloPin: undefined,
-      }),
-    );
+      });
+    });
   });
 
   it("closing the backup popup (×) dismisses it without losing the page", async () => {
@@ -2465,6 +2482,33 @@ describe("`migration-pending-apply` T3 — the four-state step-2 card and the Ap
     // A bare `progress.pending` truthiness check would keep offering Apply
     // forever, because a sealed row deliberately keeps the applied plan.
     expect(capturedStore!.getState().migrationProgress?.pending).toBeTruthy();
+  });
+
+  // Debug session (owner report): a sealed codex showed Step 2's "✓ Permaweb
+  // Eligible" note (via `migrationSealed`, as state (4) above proves) while
+  // Step 3's "Back up codex to Arweave" button stayed disabled with "Step 2
+  // must be checked first." Root cause: `step3Enabled` was computed from
+  // `step2Done` (`isEligible`, the SEPARATE async seed-origin
+  // `checkArweaveRestoreEligibility` check) alone — never from
+  // `migrationSealed`, unlike Step 2's own "done" condition just above. A
+  // sealed codex whose Prime Arweave seed does not happen to re-derive from
+  // the Ouronet bitstring (not guaranteed — see `checkRestoreEligibility.ts`'s
+  // own doc comment) hits exactly this: sealed, but `isEligible` false.
+  it("state (4) — sealed: Step 3's 'Back up codex to Arweave' is ENABLED by the seal alone, even when checkArweaveRestoreEligibility is false (never provided)", async () => {
+    await renderCodexIdPage(() => {
+      capturedStore!.setState({
+        migrationProgress: progressWith({ stage: "done", appliedAt: "2026-11-18T11:00:00.000Z" }),
+      });
+    });
+
+    // Confirms the premise: Step 2 reads "done" via the seal, not via
+    // `checkArweaveRestoreEligibility` (never overridden in this render —
+    // the default/live async check never resolves `true` here).
+    await waitFor(() =>
+      expect(screen.getByTestId("arweave-codex-id-already-eligible")).toBeInTheDocument(),
+    );
+
+    expect(screen.getByTestId("codex-backup-wizard-open")).toBeEnabled();
   });
 
   it("a guard choice of `update-keyset-custom` is OUTSTANDING WORK: the popup needs transactions, names the `define-keyset` that WILL do it, and offers NO Seal", async () => {

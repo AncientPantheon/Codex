@@ -58,7 +58,7 @@ export const CODEX_IDENTITY_SECRET_FIELDS = [
 ] as const satisfies readonly (keyof ICodexIdentity)[];
 
 /** A locator for one ciphertext blob in a snapshot: read it, write it back. */
-interface SecretRef {
+export interface SecretRef {
   slice: string;
   id?: string;
   field: string;
@@ -71,7 +71,7 @@ interface SecretRef {
  * `rekeyCodex` and `collectCodexPasswordSecrets` iterate — add a new secret
  * slice/field here and both stay correct automatically.
  */
-function* iterateCodexSecretRefs(snapshot: CodexSnapshot): Generator<SecretRef> {
+export function* iterateCodexSecretRefs(snapshot: CodexSnapshot): Generator<SecretRef> {
   for (const s of snapshot.kadenaSeeds ?? []) {
     yield { slice: "kadenaSeeds", id: s.id, field: "secret", read: () => s.secret, write: (v) => { s.secret = v; } };
     // `wordsSecret` (round 22/23 — see `IStoaChainSeed.wordsSecret`'s own
@@ -130,6 +130,309 @@ export function collectCodexPasswordSecrets(snapshot: CodexSnapshot): string[] {
     if (typeof blob === "string" && blob.length > 0) out.push(blob);
   }
   return out;
+}
+
+/**
+ * The verdict of a pre-flight password check.
+ *
+ * `"indeterminate"` is NOT a synonym for `"wrong"` and callers must never
+ * treat it as one: it means the codex offered nothing to check against (a
+ * freshly created codex with no secrets yet, or one whose every probe is
+ * corrupt). Refusing to unlock on `"indeterminate"` would lock an owner out
+ * of their own codex — strictly worse than the mis-typed-password problem
+ * this check exists to solve.
+ */
+export type CodexPasswordVerdict = "correct" | "wrong" | "indeterminate";
+
+/**
+ * Does `password` actually open this codex? A pre-flight check for the unlock
+ * screen, so a typo is caught AT the password prompt instead of surfacing
+ * later as a bare crypto error from whatever operation happens to decrypt
+ * first.
+ *
+ * Owner-reported, 2026-12-06: `authenticate()` caches whatever it is handed
+ * without checking it (see `useCodexAuth.ts`'s own note — "Wrong-password
+ * detection happens at the next decrypt attempt"). Dropping ONE trailing
+ * character from a 13-character password produced a fully "unlocked" codex
+ * that failed, much later and far away, with `AES-GCM auth-tag failure` raised
+ * inside the Arweave backup pipeline — an error that reads like data
+ * corruption and sent the investigation chasing the owner's keyring instead of
+ * the password prompt.
+ *
+ * Probing rule is deliberately identical to {@link rekeyCodex}'s own
+ * pre-flight: walk secrets until one either decrypts (`"correct"`) or reports
+ * a definitive {@link WrongPasswordError} (`"wrong"`); a blob that fails any
+ * OTHER way is corrupt or foreign, so keep probing rather than let one bad
+ * field condemn a good password.
+ *
+ * Cost is one PBKDF2-SHA512/600k derivation — the same price the first real
+ * decrypt would have paid anyway, just moved to where it can be explained.
+ */
+/**
+ * How many secrets a WRONG password is probed against before the verdict is
+ * returned.
+ *
+ * Owner-reported, 2026-12-07: "if i dont type the password properly it hangs
+ * at checking and i cannot unhang it". It was not hung. Probing past the
+ * first `WrongPasswordError` — added so one stale field could never condemn
+ * a CORRECT password — meant a wrong password walked EVERY secret: ~105
+ * PBKDF2-SHA512/600k derivations under browser WebCrypto, with the submit
+ * button disabled throughout.
+ *
+ * Five keeps both properties. A correct password still returns on its FIRST
+ * matching probe (usually probe #1, cost unchanged). A wrong one costs five
+ * derivations — seconds, not minutes — while still looking past several
+ * stale or corrupt blobs before blaming the password. A codex would need
+ * five consecutive stragglers ahead of every healthy secret to produce a
+ * false "wrong", which the real incident (one stale field in 105) is nowhere
+ * near.
+ *
+ * Unbounded correctness nobody can wait for is not correctness.
+ */
+const WRONG_PASSWORD_PROBE_LIMIT = 5;
+
+export async function verifyCodexPassword(
+  snapshot: CodexSnapshot,
+  password: string,
+  opts?: { onProbe?: (path: string) => void },
+): Promise<CodexPasswordVerdict> {
+  let sawDefinitiveWrong = false;
+  let probes = 0;
+  for (const blob of collectCodexPasswordSecrets(snapshot)) {
+    if (probes >= WRONG_PASSWORD_PROBE_LIMIT) break;
+    probes += 1;
+    opts?.onProbe?.(`secret #${probes}`);
+    try {
+      await smartDecrypt(blob, password);
+      // ONE success is proof enough: this password opens this codex.
+      return "correct";
+    } catch (err) {
+      if (err instanceof WrongPasswordError) sawDefinitiveWrong = true;
+      // Corrupt/foreign/stale blob — keep probing for one that can give a
+      // verdict. Returning "wrong" on the FIRST WrongPasswordError (as this
+      // did) is unsafe on a MIXED-password codex, which `resealStaleSecrets`
+      // below documents as a real, shipped condition: a single straggler
+      // sealed under an old password would condemn the owner's CORRECT
+      // password purely because `iterateCodexSecretRefs` happened to probe
+      // that slice first. The owner would then be locked out of their codex
+      // AND out of the repair that fixes it (the repair needs an unlocked
+      // codex). Review finding.
+    }
+  }
+  return sawDefinitiveWrong ? "wrong" : "indeterminate";
+}
+
+/** Where a repaired (or unrepairable) secret lives. */
+export interface SecretLocation {
+  slice: string;
+  id?: string;
+  field: string;
+}
+
+/** What {@link resealStaleSecrets} did. */
+export interface ResealReport {
+  /** Fields that were sealed under `candidatePassword` and are now sealed
+   *  under the current one. */
+  repaired: SecretLocation[];
+  /** Fields that opened under NEITHER password — reported, never touched. */
+  stillStale: SecretLocation[];
+  /** Healthy fields, left byte-identical. */
+  alreadyCurrent: number;
+}
+
+/** What {@link findStaleSecrets} saw. */
+export interface StaleScanReport {
+  /** Fields that do NOT open under the supplied password. */
+  stale: SecretLocation[];
+  /** How many non-empty secret fields were examined. Distinguishes "nothing
+   *  is wrong" from "nothing was looked at" — an empty `stale` list means
+   *  very different things in those two cases. */
+  checked: number;
+}
+
+/**
+ * READ-ONLY scan for secrets that do not open under `password`.
+ *
+ * The discovery path. The 2026-12-06 incident's stale field was created in
+ * late October and nothing surfaced it until a backup happened to touch it
+ * six weeks later: every other operation read only the secrets it needed, so
+ * the damage stayed invisible. {@link resealStaleSecrets} can repair — but
+ * only once somebody already knows, and the only thing that told the owner
+ * was an irreversible operation failing halfway.
+ *
+ * Writes NOTHING, by construction: it never calls `ref.write`. Run it before
+ * something that cannot be undone.
+ *
+ * Cost is one derivation per secret field (~105 on a real codex), so
+ * `onProgress` is offered for the same reason the backup walk offers it.
+ */
+export async function findStaleSecrets(
+  snapshot: CodexSnapshot,
+  password: string,
+  onProgress?: (done: number, total: number, stage: string) => void,
+): Promise<StaleScanReport> {
+  const refs = [...iterateCodexSecretRefs(snapshot)].filter((ref) => {
+    const blob = ref.read();
+    return typeof blob === "string" && blob.length > 0;
+  });
+
+  const stale: SecretLocation[] = [];
+  let done = 0;
+  for (const ref of refs) {
+    const where: SecretLocation = { slice: ref.slice, id: ref.id, field: ref.field };
+    try {
+      await smartDecrypt(ref.read() as string, password);
+    } catch {
+      stale.push(where);
+    }
+    done += 1;
+    onProgress?.(done, refs.length, `Checking ${describeSecretLocation(where)}`);
+  }
+
+  return { stale, checked: refs.length };
+}
+
+/** `"arweaveSeeds[as1].wordsSecret"` — a label that identifies a field
+ *  without ever containing its value. */
+export function describeSecretLocation(where: SecretLocation): string {
+  const id = where.id === undefined ? "" : `[${where.id}]`;
+  return `${where.slice}${id}.${where.field}`;
+}
+
+/**
+ * Repairs secrets left sealed under a DIFFERENT password than the codex's
+ * current one, by re-sealing whatever `candidatePassword` can open.
+ *
+ * WHY THIS EXISTS — the owner's 2026-12-06 incident, root cause fully
+ * traced: `authenticate()` used to cache a password without checking it, the
+ * owner unlocked with a one-character typo, and the structural migration
+ * they then ran CREATED a new field (`arweaveSeeds[].wordsSecret`) sealed
+ * under that typo. Exactly one field of 105 ended up on a different key, and
+ * nothing surfaced it until a backup's per-field walk hit it months later
+ * with a bare `AES-GCM auth-tag failure`.
+ *
+ * Validating the unlock (see `verifyCodexPassword`) prevents NEW stragglers;
+ * it cannot help a codex that already has one. This is that repair.
+ *
+ * Deliberate rules:
+ *   - A field that ALREADY opens under `currentPassword` is left
+ *     byte-identical. Rewriting a healthy secret buys nothing and risks
+ *     irreplaceable key material.
+ *   - A field that opens under neither is reported in `stillStale` and left
+ *     verbatim — the same skip-not-drop discipline {@link rekeyCodex}
+ *     follows, for the same reason: that ciphertext may be the only copy.
+ *   - Pure: the caller's snapshot is never mutated, even on partial repair.
+ */
+export async function resealStaleSecrets(
+  snapshot: CodexSnapshot,
+  currentPassword: string,
+  candidatePassword: string,
+  /** OPTIONAL per-field progress. A repair probes EVERY secret under the
+   *  current password and re-derives for each candidate it tries, so a real
+   *  codex costs ~105+ PBKDF2-SHA512/600k derivations — tens of seconds of
+   *  apparent hang. `total` is fixed before the walk so a bar is
+   *  determinate; `stage` is a field PATH and never contains a secret. */
+  onProgress?: (done: number, total: number, stage: string) => void,
+): Promise<{ snapshot: CodexSnapshot; report: ResealReport }> {
+  const next = structuredClone(snapshot);
+  const report: ResealReport = { repaired: [], stillStale: [], alreadyCurrent: 0 };
+
+  // Counted up front so the caller's bar is determinate rather than a spinner.
+  const refs = [...iterateCodexSecretRefs(next)].filter((r) => {
+    const b = r.read();
+    return typeof b === "string" && b.length > 0;
+  });
+  const total = refs.length;
+  let done = 0;
+
+  for (const ref of refs) {
+    const blob = ref.read();
+    if (!blob) continue;
+
+    const emit = (where: SecretLocation): void => {
+      done += 1;
+      onProgress?.(done, total, describeSecretLocation(where));
+    };
+
+    try {
+      await smartDecrypt(blob, currentPassword);
+      report.alreadyCurrent += 1;
+      emit({ slice: ref.slice, id: ref.id, field: ref.field });
+      continue;
+    } catch {
+      // Not readable under the current password — a repair candidate.
+    }
+
+    const where: SecretLocation = { slice: ref.slice, id: ref.id, field: ref.field };
+
+    // A candidate identical to the current password cannot rescue anything
+    // the current password just failed on; skip the pointless derivation.
+    if (candidatePassword === currentPassword) {
+      report.stillStale.push(where);
+      emit(where);
+      continue;
+    }
+
+    try {
+      const plain = await smartDecrypt(blob, candidatePassword);
+      const resealed = await encryptStringV2(plain, currentPassword);
+
+      // VERIFY BEFORE DISCARDING THE ONLY COPY. Once the caller persists,
+      // the pre-repair ciphertext is gone — and the field being repaired is
+      // typically `arweaveSeeds[].wordsSecret`, the seed words behind a seed
+      // that reproduces every RSA key under it. A shape or seam defect in
+      // the new envelope would otherwise surface only at the moment of need,
+      // with nothing left to fall back on. This is the same decrypt-back-
+      // and-compare discipline `importRestoredCodex` already applies before
+      // persisting a restore; it costs one extra derivation per REPAIRED
+      // field (usually one). Review finding.
+      if ((await smartDecrypt(resealed, currentPassword)) !== plain) {
+        report.stillStale.push(where);
+        emit(where);
+        continue;
+      }
+      ref.write(resealed);
+      report.repaired.push(where);
+    } catch {
+      report.stillStale.push(where);
+    }
+    emit(where);
+  }
+
+  // DIRECTION GUARD — the destination key must be the codex's AUTHORITATIVE
+  // one, not merely a key that opens something.
+  //
+  // Without this, one wrong `currentPassword` re-seals the ENTIRE codex under
+  // it. The path is real, not hypothetical: several prompts cache whatever
+  // password opens the ONE field they needed (`SeedRevealModal` calls
+  // `authenticate(password)` after a single successful reveal), so on a
+  // mixed-password codex the cache can legitimately hold the STRAGGLER's
+  // password. This function would then find every healthy field
+  // "unreadable", open each with the candidate, and rewrite all of them
+  // under the straggler's password — originals gone, the codex sealed under
+  // a string the owner typed by mistake and cannot reproduce.
+  //
+  // `verifyCodexPassword` cannot be the gate here: its one-success rule is
+  // deliberately permissive so a straggler never condemns a correct password
+  // at the UNLOCK screen — which means a straggler's password also passes
+  // it. The discriminator that actually works is the SHAPE of the repair. A
+  // genuine repair fixes a minority: the owner's real case was 1 stale field
+  // against 104 healthy ones. A reversed direction inverts that ratio.
+  // Nothing has escaped at this point — `next` is a local clone and the
+  // caller persists only what is returned. Review finding (correctness +
+  // data-safety lenses, independently).
+  if (report.repaired.length > report.alreadyCurrent) {
+    throw new Error(
+      `resealStaleSecrets: refusing to run — this would re-seal ` +
+        `${report.repaired.length} field(s) while only ${report.alreadyCurrent} ` +
+        `already open under the supplied current password. That is the ` +
+        `signature of a REVERSED repair: the "current" password is probably ` +
+        `the stale one, and proceeding would rewrite the whole codex under a ` +
+        `password it does not use, destroying the originals.`,
+    );
+  }
+
+  return { snapshot: next, report };
 }
 
 /** One secret that could not be re-keyed (kept verbatim under the old password). */

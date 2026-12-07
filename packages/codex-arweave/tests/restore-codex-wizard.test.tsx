@@ -54,7 +54,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, within, cleanup, fireEvent, waitFor } from "@testing-library/react";
 
 import type { GatewayPool, ArweaveJwk } from "@ancientpantheon/arweave-core";
 // `SeededKey` is not re-exported through the `../src/keygen/index.js`
@@ -144,7 +144,9 @@ const fakeCryptoSeam = {
 
 type ImportRestoredCodexFn = (plaintextExportJson: string, newPassword: string) => Promise<void>;
 
-function renderWizard(overrides: { importRestoredCodex?: ImportRestoredCodexFn } = {}) {
+function renderWizard(
+  overrides: { importRestoredCodex?: ImportRestoredCodexFn; onRestored?: () => void } = {},
+) {
   const openUrl = vi.fn((id: string) => `https://arweave.net/${id}`);
   const workerFactory = vi.fn(() => ({}) as unknown as Worker);
   const importRestoredCodex =
@@ -156,6 +158,7 @@ function renderWizard(overrides: { importRestoredCodex?: ImportRestoredCodexFn }
       deriveAddressWorkerFactory={workerFactory}
       cryptoSeam={fakeCryptoSeam}
       importRestoredCodex={importRestoredCodex}
+      onRestored={overrides.onRestored}
     />,
   );
   return { ...utils, openUrl, workerFactory, importRestoredCodex };
@@ -463,7 +466,14 @@ describe("RestoreCodexWizard", () => {
       fireEvent.click(submit);
 
       await screen.findByTestId("restore-wizard-imported");
-      expect(importRestoredCodex).toHaveBeenCalledWith("plaintext-export-json", "correct-horse");
+      // A THIRD argument now rides along — the re-seal progress callback
+      // (owner report, 2026-12-07). Asserted positionally so this case keeps
+      // testing the PAYLOAD rather than the arity.
+      const importCalls = importRestoredCodex.mock.calls as unknown as Array<
+        [string, string, ((d: number, t: number, s: string) => void)?]
+      >;
+      expect(importCalls[0]![0]).toBe("plaintext-export-json");
+      expect(importCalls[0]![1]).toBe("correct-horse");
     });
 
     it("a mocked importRestoredCodex rejection ('a codex is already loaded in this browser') shows restore-wizard-import-error with that exact message and a back control that does NOT re-call restoreCodexFromBackupEnvelope", async () => {
@@ -509,5 +519,159 @@ describe("RestoreCodexWizard", () => {
       const imported = await screen.findByTestId("restore-wizard-imported");
       expect(imported).toHaveTextContent("Your codex has been restored.");
     });
+  });
+});
+
+/**
+ * RESTORE PROGRESS (owner report, 2026-12-07: "restoring took a while, we
+ * need a progress bar ... no progress bar we need one").
+ *
+ * Both slow phases were silent. "Unlocking your backup…" unwraps every
+ * secret field in the envelope; "Restoring your codex…" then RE-SEALS every
+ * one under the new password — ~105 PBKDF2-SHA512/600k derivations on a real
+ * codex. Under browser WebCrypto that is minutes of a motionless screen,
+ * indistinguishable from a hang. The BACKUP side already had this; restore
+ * never got it.
+ */
+describe("RestoreCodexWizard — progress on the slow phases", () => {
+  it("shows a determinate bar, and the field, while unlocking the backup", async () => {
+    determineBackupSourceRoutingMock.mockReturnValue("default");
+    // The phase is held OPEN while we assert: the wizard only renders
+    // progress WHILE `step === "unlocking"`, so a mock that resolves
+    // immediately would move to "unlocked" before anything could be seen.
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    restoreCodexFromBackupEnvelopeMock.mockImplementationOnce(
+      async (...args: unknown[]) => {
+        const opts = args[0] as {
+          onProgress?: (d: number, t: number, s: string) => void;
+        };
+        opts.onProgress?.(9, 105, "Unwrapping ouronetWallets[oa-3].backup");
+        await held;
+        return "plaintext-export-json";
+      },
+    );
+    renderWizard();
+    await reachReady();
+
+    const bar = await screen.findByTestId("restore-progress-bar");
+    expect(bar).toHaveAttribute("aria-valuenow", "9");
+    expect(bar).toHaveAttribute("aria-valuemax", "105");
+    expect(screen.getByTestId("restore-progress-stage").textContent ?? "").toContain(
+      "ouronetWallets[oa-3].backup",
+    );
+    release();
+  });
+
+  it("reports the RE-SEALING phase too — the slowest part of a restore", async () => {
+    determineBackupSourceRoutingMock.mockReturnValue("default");
+    restoreCodexFromBackupEnvelopeMock.mockResolvedValueOnce("plaintext-export-json");
+    const importRestoredCodex = vi.fn(
+      async (
+        _json: string,
+        _pw: string,
+        onProgress?: (d: number, t: number, s: string) => void,
+      ) => {
+        onProgress?.(40, 105, "Re-sealing kadenaWallets[kw-2].secret");
+      },
+    ) as unknown as ImportRestoredCodexFn;
+    renderWizard({ importRestoredCodex });
+    await reachReady();
+
+    await screen.findByTestId("restore-wizard-unlocked");
+    fireEvent.change(screen.getByTestId("restore-wizard-new-password"), {
+      target: { value: "a-new-codex-password" },
+    });
+    fireEvent.change(screen.getByTestId("restore-wizard-new-password-confirm"), {
+      target: { value: "a-new-codex-password" },
+    });
+    fireEvent.click(screen.getByTestId("restore-wizard-new-password-submit"));
+
+    const stage = await screen.findByTestId("restore-progress-stage");
+    expect(stage.textContent ?? "").toContain("Re-sealing");
+  });
+
+  it("never leaks a secret into a progress label", async () => {
+    determineBackupSourceRoutingMock.mockReturnValue("default");
+    let release2: () => void = () => {};
+    const held2 = new Promise<void>((r) => {
+      release2 = r;
+    });
+    restoreCodexFromBackupEnvelopeMock.mockImplementationOnce(
+      async (...args: unknown[]) => {
+        const opts = args[0] as {
+          onProgress?: (d: number, t: number, s: string) => void;
+        };
+        opts.onProgress?.(1, 2, "Unwrapping arweaveSeeds[as-1].secret");
+        await held2;
+        return "plaintext-export-json";
+      },
+    );
+    renderWizard();
+    await reachReady();
+
+    const stage = await screen.findByTestId("restore-progress-stage");
+    // No long base64 run — a ciphertext would show up as one.
+    expect(stage.textContent ?? "").not.toMatch(/[A-Za-z0-9+/]{80,}/);
+    release2();
+  });
+});
+
+/**
+ * COMPLETION HAND-OFF (owner report, 2026-12-07: "restore worked, but it
+ * remains here, it doesnt load it, if i click back, it brings me to the
+ * initial screen of loading the codex").
+ *
+ * The wizard ended at "Your codex has been restored." and stopped. The codex
+ * really was restored — `importRestoredCodex` persists it AND calls
+ * `authenticate(newPassword)`, so the store is live and unlocked — but the
+ * wizard had no way to tell its host that, so the host had nothing to switch
+ * to. "Back" was therefore the only control, and it resets to the landing
+ * screen, which reads as having lost the restore that just succeeded.
+ */
+describe("RestoreCodexWizard — hands off when the restore completes", () => {
+  it("calls onRestored once the import succeeds", async () => {
+    determineBackupSourceRoutingMock.mockReturnValue("default");
+    restoreCodexFromBackupEnvelopeMock.mockResolvedValueOnce("plaintext-export-json");
+    const onRestored = vi.fn();
+    renderWizard({ onRestored });
+    await reachReady();
+
+    await screen.findByTestId("restore-wizard-unlocked");
+    fireEvent.change(screen.getByTestId("restore-wizard-new-password"), {
+      target: { value: "a-new-codex-password" },
+    });
+    fireEvent.change(screen.getByTestId("restore-wizard-new-password-confirm"), {
+      target: { value: "a-new-codex-password" },
+    });
+    fireEvent.click(screen.getByTestId("restore-wizard-new-password-submit"));
+
+    await screen.findByTestId("restore-wizard-imported");
+    expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT call it when the import fails — a failed restore must not hand off", async () => {
+    determineBackupSourceRoutingMock.mockReturnValue("default");
+    restoreCodexFromBackupEnvelopeMock.mockResolvedValueOnce("plaintext-export-json");
+    const onRestored = vi.fn();
+    const importRestoredCodex = vi.fn(async () => {
+      throw new Error("a codex is already loaded in this browser");
+    }) as unknown as ImportRestoredCodexFn;
+    renderWizard({ importRestoredCodex, onRestored });
+    await reachReady();
+
+    await screen.findByTestId("restore-wizard-unlocked");
+    fireEvent.change(screen.getByTestId("restore-wizard-new-password"), {
+      target: { value: "pw" },
+    });
+    fireEvent.change(screen.getByTestId("restore-wizard-new-password-confirm"), {
+      target: { value: "pw" },
+    });
+    fireEvent.click(screen.getByTestId("restore-wizard-new-password-submit"));
+
+    await waitFor(() => expect(importRestoredCodex).toHaveBeenCalled());
+    expect(onRestored).not.toHaveBeenCalled();
   });
 });

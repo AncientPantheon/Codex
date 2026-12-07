@@ -1532,7 +1532,12 @@ export function ArweavePanel({ fullScreenPortalTarget, zone3AnchorTarget }: Pane
                     getExportJson={deps.getExportJson}
                     backupCodex={deps.backupCodex}
                     openUrl={(id) => deps.openUrl(id, { pool: deps.pool })}
-                  />
+                    gatewayEndpoint={deps.pool.getActiveEndpoint()}
+                    isLocked={deps.isLocked}
+                    unlockCodex={deps.unlockCodex}
+                  scanStaleSecrets={deps.scanStaleSecrets}
+                  resealStaleSecrets={deps.resealStaleSecrets}
+                    />
                   {/* CodexBackupHistoryArea: a dedicated, filtered "just my
                       codex backups" list, mounted alongside CodexBackupArea on
                       the SAME "Codex" tab — same props-reuse pattern as

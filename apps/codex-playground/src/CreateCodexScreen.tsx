@@ -16,13 +16,21 @@
 // happens with the typed values.
 // ============================================================================
 
-import { useState, type FormEvent, type ReactElement } from "react";
+import { useState, useEffect, type FormEvent, type ReactElement } from "react";
+import { isKoalaMnemonic } from "@ancientpantheon/codex-ouronet/codex-identity";
 
 export interface CreateCodexScreenProps {
   /** Called with the typed password + seed words on submit. Never called
    *  with an empty password (the guard below never lets that through) — a
    *  `kickstart` call must never be seeded with an empty secret. */
-  onCreate: (args: { password: string; words: string }) => void | Promise<void>;
+  onCreate: (args: {
+    password: string;
+    words: string;
+    /** "Restore Legacy" — true only when the typed words are a valid koala
+     *  (BIP39) mnemonic AND the user actually ticked the box. Forwarded to
+     *  `kickstartCodex` verbatim; the engine ignores it for non-koala words. */
+    restoreLegacyKoalaSeed?: boolean;
+  }) => void | Promise<void>;
   /** True while a create is in flight (kickstart + the ~6.7s Prime Arweave
    *  seed derivation) — disables the form so a second click can't race the
    *  first. */
@@ -50,6 +58,26 @@ export function CreateCodexScreen({
 }: CreateCodexScreenProps): ReactElement {
   const [password, setPassword] = useState("");
   const [words, setWords] = useState(DEFAULT_SEED_WORDS);
+  // "Restore Legacy" (owner request, 2026-12-06). The option only exists for
+  // words that are ALSO a valid koala (BIP39) mnemonic — detection lives in
+  // `codex-ouronet` so this screen never needs to know koala is BIP39.
+  const [isKoala, setIsKoala] = useState(false);
+  const [restoreLegacy, setRestoreLegacy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void isKoalaMnemonic(words).then((koala) => {
+      if (cancelled) return;
+      setIsKoala(koala);
+      // A tick that is no longer applicable is DROPPED, never carried: a
+      // stale `true` would ask the engine to install a legacy seed for words
+      // the user never saw the option for.
+      if (!koala) setRestoreLegacy(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [words]);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -58,7 +86,11 @@ export function CreateCodexScreen({
     if (password.length === 0 || words.trim().length === 0) {
       return;
     }
-    void onCreate({ password, words: words.trim() });
+    void onCreate({
+      password,
+      words: words.trim(),
+      restoreLegacyKoalaSeed: isKoala && restoreLegacy,
+    });
   }
 
   return (
@@ -106,6 +138,35 @@ export function CreateCodexScreen({
             <p className="cxpg-error" role="alert">
               {errorMessage}
             </p>
+          ) : null}
+
+          {/* "Restore Legacy" — the LAST step, offered only when the typed
+              words are also valid koala (BIP39) seed words. A user whose
+              ORIGINAL codex was made with these words has an on-chain Ouronet
+              account keyed from that older derivation; without this they
+              would have to add the koala seed by hand afterwards. */}
+          {isKoala ? (
+            <label
+              htmlFor="restore-legacy-toggle"
+              className="cxpg-field-label"
+              style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 12 }}
+            >
+              <input
+                id="restore-legacy-toggle"
+                data-testid="restore-legacy-toggle"
+                type="checkbox"
+                checked={restoreLegacy}
+                onChange={(event) => setRestoreLegacy(event.target.checked)}
+                disabled={busy}
+              />
+              <span>
+                <strong>Restore Legacy</strong> — these words are also valid
+                legacy (koala) seed words. Your existing Ouronet account&apos;s
+                keys come from that older derivation. Tick this to also install
+                your original seed as “Former Codex Prime Seed”, so this codex
+                holds those keys too.
+              </span>
+            </label>
           ) : null}
 
           <button

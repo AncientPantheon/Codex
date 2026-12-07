@@ -87,6 +87,7 @@ export {
   UPLOAD_PERMANENCE_WARNING,
   uploadAndTrack,
   backupCodexToLibrary,
+  findCodexBackupUploads,
   // Restore — reachable from the package entry point as of this topic; see
   // library/index.ts for why it was unreachable before.
   restoreCodexFromBackupEnvelope,

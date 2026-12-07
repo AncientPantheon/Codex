@@ -99,6 +99,7 @@ import {
 import type { ArweavePanelDeps } from "./context.js";
 import { CodexBackupArea } from "./CodexBackupArea.js";
 import { CodexUploadHistoryArea } from "./CodexUploadHistoryArea.js";
+import { PermawebUploadHistoryArea } from "./PermawebUploadHistoryArea.js";
 import { RestoreCodexWizard } from "./RestoreCodexWizard.js";
 import { CodexBackupInformatics } from "./CodexBackupInformatics.js";
 import { CodexEncryptionInformatics } from "./CodexEncryptionInformatics.js";
@@ -1166,8 +1167,9 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
     async (
       exportJson: string,
       pins?: { masterSeedPin?: string; standardApolloPin?: string },
+      onEnvelopeProgress?: (done: number, total: number, stage: string) => void,
     ) => {
-      const result = await deps!.backupCodex(exportJson, pins);
+      const result = await deps!.backupCodex(exportJson, pins, onEnvelopeProgress);
       setLastBackupAt(new Date().toISOString());
       return result;
     },
@@ -1256,7 +1258,6 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
   const step1Done = !needsStructuralUpgrade;
   const step2Done = isEligible;
   const step2Enabled = step1Done;
-  const step3Enabled = step1Done && step2Done;
 
   /**
    * `migration-pending-apply` T3 — step 2's two NEW states.
@@ -1278,6 +1279,30 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
    */
   const migrationSealed = isMigrationSealed(migrationProgress);
   const migrationPending = hasMigrationPending(migrationProgress);
+
+  /**
+   * Debug session (owner report): Step 3 used to be gated on `step2Done`
+   * alone — computed ABOVE, before `migrationSealed` even existed, so it
+   * physically could not consult it. That let Step 2 show "✓ Permaweb
+   * Eligible" (via `migrationSealed`, below) while Step 3 stayed disabled
+   * on a codex whose separate, unrelated seed-origin check
+   * (`checkArweaveRestoreEligibility`, false by default/unresolved) never
+   * caught up — exactly the sealed-but-`isEligible`-false codex
+   * `checkRestoreEligibility.ts`'s own doc comment says is NOT guaranteed
+   * to avoid.
+   *
+   * NOT the same condition as Step 2's own "✓ Permaweb Eligible" note
+   * below (`migrationSealed || (step2Done && !migrationPending)`) —
+   * deliberately missing that note's `!migrationPending` exclusion. A
+   * PENDING-but-live-eligible codex must still unlock backup (a prior,
+   * still-passing test pins this: "a pending plan WINS over a
+   * resolved-eligible check" asserts `codex-backup-wizard-open` becomes
+   * enabled while Step 2's card still shows Apply/Retry, not the locked
+   * note) — Step 2's card and Step 3's gate answer two different
+   * questions ("is there a plan to review" vs. "is backup safe to run"),
+   * and only `migrationSealed` needs to be shared between them.
+   */
+  const step3Enabled = step1Done && (migrationSealed || step2Done);
 
   /**
    * What Apply would actually have to execute — computed with the EXISTING
@@ -1475,7 +1500,9 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
           </div>
           {/* `migration-pending-apply` T3 — FOUR mutually exclusive states.
               See the `migrationSealed`/`migrationPending` block above for why
-              the recorded plan outranks the live eligibility check. */}
+              the recorded plan outranks the live eligibility check. NOT the
+              same condition as Step 3's gate below — see that gate's own
+              comment for why `!migrationPending` only belongs here. */}
           {migrationSealed || (step2Done && !migrationPending) ? (
             <div
               data-testid="arweave-codex-id-already-eligible"
@@ -1667,6 +1694,24 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
         />
       </div>
 
+      {/* The PERMAWEB's own record. Separate from the StoaChain view above
+          because it answers a different question and is available in cases
+          that one is not: it needs no Codex Identity and no registration,
+          only an owner address. The two can legitimately disagree — an
+          upload whose best-effort on-chain tracking write failed shows here
+          and not there, which is worth seeing. */}
+      <div style={{ marginTop: 16 }}>
+        <div style={{ marginBottom: 6 }}>
+          <span style={{ fontSize: 11, fontWeight: 700, color: "#888", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            Permaweb upload history
+          </span>
+        </div>
+        <PermawebUploadHistoryArea
+          listPermawebUploads={deps?.listPermawebUploads}
+          openUrl={(id) => (deps !== null ? deps.openUrl(id, { pool: deps.pool }) : id)}
+        />
+      </div>
+
       {deps !== null && backupWizardOpen ? (
         <CodexModalShell
           title="Back Up Codex to Arweave"
@@ -1680,7 +1725,12 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
             getExportJson={deps.getExportJson}
             backupCodex={trackedBackupCodex}
             openUrl={(id) => deps.openUrl(id, { pool: deps.pool })}
-          />
+            gatewayEndpoint={deps.pool.getActiveEndpoint()}
+            isLocked={deps.isLocked}
+            unlockCodex={deps.unlockCodex}
+          scanStaleSecrets={deps.scanStaleSecrets}
+          resealStaleSecrets={deps.resealStaleSecrets}
+            />
         </CodexModalShell>
       ) : null}
 

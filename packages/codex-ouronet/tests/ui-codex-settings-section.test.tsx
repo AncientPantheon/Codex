@@ -287,6 +287,20 @@ describe("<CodexSettingsSection> Network tab (injected connectors)", () => {
     expect(screen.getByTestId("network-row-arweave")).toBeTruthy();
   });
 
+  it("forwards network.presets through to NetworkSettingsCard's own presets prop", async () => {
+    await renderSection({
+      network: {
+        ...netConfig(),
+        presets: { arweave: [{ label: "Local testbed", url: "http://localhost:3018" }] },
+      },
+    });
+    goTab("Network");
+
+    expect(screen.getByTestId("network-presets-arweave")).toBeTruthy();
+    // StoaChain had no presets entry — no dropdown there.
+    expect(screen.queryByTestId("network-presets-stoachain")).toBeNull();
+  });
+
   it("disables the StoaChain local field when Pythia (global) covers it", async () => {
     const covered: NetworkSettingsModel = {
       locked: false,

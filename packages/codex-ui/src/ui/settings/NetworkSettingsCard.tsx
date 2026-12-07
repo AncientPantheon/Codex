@@ -17,6 +17,13 @@
 
 import type { NetworkSettingsModel, ChainConnectionStatus } from "@ancientpantheon/codex-core";
 
+/** One caller-known endpoint for a chain's presets dropdown — label shown,
+ *  url written via the SAME `onSetChainUrl` contract typing uses. */
+export interface NetworkUrlPreset {
+  label: string;
+  url: string;
+}
+
 export interface NetworkSettingsCardProps {
   /** The resolved per-chain network-settings model to render. */
   model: NetworkSettingsModel;
@@ -29,6 +36,17 @@ export interface NetworkSettingsCardProps {
    * rather than read off the connection — keeping the card chain-blind.
    */
   urls?: Record<string, string>;
+  /**
+   * OPTIONAL known-endpoint shortcuts per chain, keyed by chainId — e.g. "real
+   * mainnet" vs. "local testbed" for whichever chain a caller wants one for.
+   * Entirely caller-injected: the card never hardcodes a chain id or a URL,
+   * it only renders whatever is handed to it (N-05 genericity, same as
+   * `urls`). A chain with no entry here renders no dropdown at all — the
+   * existing manual text field is unaffected either way. Selecting an option
+   * calls `onSetChainUrl(chainId, url)` — the exact same write path typing
+   * into the text field already uses.
+   */
+  presets?: Record<string, ReadonlyArray<NetworkUrlPreset>>;
   /** Optional read-only override; ORed with `model.locked`. */
   locked?: boolean;
   className?: string;
@@ -46,7 +64,14 @@ const STATUS_DISPLAY: Record<ChainConnectionStatus, StatusDisplay> = {
   "not-connected": { label: "Not connected", dot: "#555" },
 };
 
-export function NetworkSettingsCard({ model, onSetChainUrl, urls, locked, className }: NetworkSettingsCardProps) {
+export function NetworkSettingsCard({
+  model,
+  onSetChainUrl,
+  urls,
+  presets,
+  locked,
+  className,
+}: NetworkSettingsCardProps) {
   const readOnly = Boolean(locked) || model.locked;
 
   return (
@@ -131,6 +156,39 @@ export function NetworkSettingsCard({ model, onSetChainUrl, urls, locked, classN
                   boxSizing: "border-box",
                 }}
               />
+
+              {presets?.[chain.chainId] && presets[chain.chainId]!.length > 0 ? (
+                <select
+                  data-testid={`network-presets-${chain.chainId}`}
+                  aria-label={`${chain.chainId} known endpoint presets`}
+                  value={url}
+                  disabled={!fieldEnabled}
+                  onChange={(e) => {
+                    if (fieldEnabled && e.target.value !== "") {
+                      onSetChainUrl(chain.chainId, e.target.value);
+                    }
+                  }}
+                  style={{
+                    width: "100%",
+                    height: 32,
+                    padding: "0 10px",
+                    borderRadius: 8,
+                    backgroundColor: fieldEnabled ? "#0a0a0a" : "#0d0d0d",
+                    border: "1px solid #262626",
+                    color: fieldEnabled ? "#d2d3d4" : "#555",
+                    fontSize: 12,
+                    fontFamily: "var(--codex-font, inherit)",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <option value="">Switch to a known endpoint…</option>
+                  {presets[chain.chainId]!.map((preset) => (
+                    <option key={preset.url} value={preset.url}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
             </div>
           );
         })}

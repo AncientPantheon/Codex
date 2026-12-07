@@ -347,7 +347,39 @@ export interface ArweavePanelDeps {
   backupCodex: (
     exportJson: string,
     pins?: { masterSeedPin?: string; standardApolloPin?: string },
+    onEnvelopeProgress?: (done: number, total: number, stage: string) => void,
   ) => Promise<CodexBackupResult>;
+  /** Whether the codex is locked right now. OPTIONAL — a host that does not
+   *  supply it is treated as unlocked, preserving existing behaviour.
+   *  Matches `CodexBackupAreaProps.isLocked` verbatim. */
+  isLocked?: boolean;
+  /** Unlocks the codex, resolving `true` only when the password was correct.
+   *  Matches `CodexBackupAreaProps.unlockCodex` verbatim — the host owns
+   *  validation (`verifyCodexPassword`), this package never sees a password
+   *  except as the string it forwards here. */
+  unlockCodex?: (password: string) => Promise<boolean>;
+  /** Queries the ARWEAVE NETWORK for this owner's codex backups — the
+   *  permaweb's own record, needing no Codex Identity and no chain. Distinct
+   *  from `getArweaveUploadHistory`, which reads StoaChain and is
+   *  unavailable without a registered identity. */
+  listPermawebUploads?: () => Promise<
+    ReadonlyArray<{ id: string; timestamp: number | null; tags: ReadonlyArray<{ name: string; value: string }> }>
+  >;
+  /** READ-ONLY scan for secrets that do not open under the current password.
+   *  Matches `CodexBackupAreaProps.scanStaleSecrets` verbatim. */
+  scanStaleSecrets?: (
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ) => Promise<{ stale: Array<{ slice: string; id?: string; field: string }>; checked: number }>;
+  /** Re-seals secrets sealed under a PREVIOUS password. Matches
+   *  `CodexBackupAreaProps.resealStaleSecrets` verbatim. */
+  resealStaleSecrets?: (
+    previousPassword: string,
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ) => Promise<{
+    repaired: Array<{ slice: string; id?: string; field: string }>;
+    stillStale: Array<{ slice: string; id?: string; field: string }>;
+    alreadyCurrent: number;
+  }>;
   /** `codex-seed-restore-activation` T2: resolves whether the codex's Prime
    *  Arweave seed currently shares origin words with Prime Ouronet (`true` ⇒
    *  the NEXT `backupCodex` call will carry a `Codex-Backup-Recovery-Key`

@@ -1,5 +1,8 @@
 import { useState, type FormEvent, type ReactElement } from "react";
 import { useCodexAuth } from "@ancientpantheon/codex-ouronet/hooks";
+import { useCodexStore } from "@ancientpantheon/codex-ouronet/provider";
+import { verifyCodexPassword } from "@ancientpantheon/codex-ouronet/rekey";
+import type { CodexSnapshot } from "@ancientpantheon/codex-ouronet/types";
 import { formatCodexShapeVersionLabel } from "@ancientpantheon/codex-core";
 
 /**
@@ -58,16 +61,57 @@ export function UnlockScreen({
   shapeVersion,
 }: { shapeVersion?: string } = {}): ReactElement {
   const { authenticate } = useCodexAuth();
+  const store = useCodexStore();
   const [password, setPassword] = useState("");
   const [reveal, setReveal] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>): void {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     // Empty-password guard: never seed the cache with an empty secret.
     if (password.length === 0) {
       return;
     }
-    authenticate(password, DEFAULT_TTL_MINUTES);
+    if (checking) return;
+    setError(null);
+    setChecking(true);
+    try {
+      // Pre-flight the password against a real ciphertext BEFORE caching it.
+      //
+      // Owner-reported, 2026-12-06: `authenticate()` caches whatever it is
+      // handed without checking (see `useCodexAuth.ts`'s own note). Dropping
+      // ONE trailing character from a 13-character password produced a codex
+      // that looked unlocked, let the owner walk into the Arweave backup
+      // wizard, and only failed there with a bare `AES-GCM auth-tag failure`
+      // — an error that reads like key corruption and cost hours chasing the
+      // keyring instead of the password prompt.
+      //
+      // Only a DEFINITIVE "wrong" blocks. "indeterminate" (a fresh codex with
+      // no secrets, or one whose probes are all corrupt) must still unlock —
+      // refusing there would lock an owner out of their own codex, which is
+      // strictly worse than the typo this guards against. A verifier that
+      // throws unexpectedly is treated the same way, for the same reason.
+      let verdict: Awaited<ReturnType<typeof verifyCodexPassword>> = "indeterminate";
+      try {
+        verdict = await verifyCodexPassword(
+          store.getState() as unknown as CodexSnapshot,
+          password,
+        );
+      } catch {
+        verdict = "indeterminate";
+      }
+      if (verdict === "wrong") {
+        setError(
+          "Incorrect password — this codex could not be decrypted with it. " +
+            "Check for a missing or extra character (including any trailing punctuation).",
+        );
+        return;
+      }
+      authenticate(password, DEFAULT_TTL_MINUTES);
+    } finally {
+      setChecking(false);
+    }
   }
 
   return (
@@ -84,7 +128,12 @@ export function UnlockScreen({
           Enter your password to decrypt this codex on this device.
         </p>
 
-        <form className="cxpg-form" onSubmit={handleSubmit}>
+        <form
+          className="cxpg-form"
+          onSubmit={(event) => {
+            void handleSubmit(event);
+          }}
+        >
           <label htmlFor="codex-unlock-password" className="cxpg-field-label">
             Password
           </label>
@@ -110,11 +159,17 @@ export function UnlockScreen({
               <EyeIcon off={reveal} />
             </button>
           </div>
+          {error !== null ? (
+            <p className="cxpg-error" role="alert" data-testid="unlock-error">
+              {error}
+            </p>
+          ) : null}
           <button
             type="submit"
             className="cxpg-btn cxpg-btn--primary cxpg-btn--block"
+            disabled={checking}
           >
-            Unlock
+            {checking ? "Checking…" : "Unlock"}
           </button>
         </form>
 

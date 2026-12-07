@@ -16,7 +16,7 @@ import type {
 import { DEFAULT_UI_SETTINGS } from "../types/entities.js";
 import type { CodexAdapter, CodexSnapshot } from "../adapters/types.js";
 import type { MasterKeyLock, CodexMasterSeed, MigrationProgress, MigrationSelection, MigrationCommitRecord, MigrationExecutionStep, MigrationPendingPlan, ForeignKeyEntry, ArweaveSeedEntry, PureKeypairEntry, RestoredCodexSnapshotFields } from "@ancientpantheon/codex-core";
-import { arweaveSeedLock, chainwebSeedLock, isMigrationSealed, ouronetAccountLock, recordFormerMasterIds, resolveMasterChainwebSeed, resolveMasterOuronetAccount, deserializeCodex, reencryptBackupSecretFields, buildSnapshotFromRestoredExport } from "@ancientpantheon/codex-core";
+import { arweaveSeedLock, chainwebSeedLock, isMigrationSealed, ouronetAccountLock, recordFormerMasterIds, resolveMasterChainwebSeed, resolveMasterOuronetAccount, deserializeCodex, reencryptBackupSecretFields, buildSnapshotFromRestoredExport, FORMER_CODEX_PRIME_SEED } from "@ancientpantheon/codex-core";
 import { computeMasterKeyLockDelta } from "./masterKeyLockDelta.js";
 import type { MasterKeyLockDelta } from "./masterKeyLockDelta.js";
 import {
@@ -51,14 +51,15 @@ import type {
   KickstartResultV3,
 } from "../codex-identity/index.js";
 import type { IKeyset } from "../types/entities.js";
-import { encryptStringV2, smartDecrypt } from "@stoachain/stoa-core/crypto";
-import { rekeyCodex, type RekeySkip } from "../rekey/index.js";
+import { encryptStringV2, smartDecrypt, isEncryptedV2 } from "@stoachain/stoa-core/crypto";
+import { iterateCodexSecretRefs, rekeyCodex, resealStaleSecrets, findStaleSecrets, type RekeySkip, type ResealReport, type StaleScanReport } from "../rekey/index.js";
 import {
   runStructuralMigration,
   type StructuralMigrationNeedsInput,
   type StructuralMigrationResult,
 } from "../structural-migration/index.js";
 import { KadenaWalletBuilder as StoaChainWalletBuilder } from "@stoachain/stoa-core/wallet";
+import { isKoalaMnemonic, normaliseKoalaMnemonic } from "../codex-identity/legacyKoala.js";
 import { deriveStoaDalosKeypairAtIndex } from "../wallet/stoaDalosKeygen.js";
 import { Apollo, DalosGenesis } from "@ouronet/dalos-crypto/registry";
 import type { FullKey } from "@ouronet/dalos-crypto/registry";
@@ -387,6 +388,20 @@ export interface CodexStoreActions {
    *  pre-flight) on a bad old password BEFORE anything is persisted. Returns any
    *  fields that could not be re-keyed (skip-not-dropped, kept verbatim). */
   changeCodexPassword(oldPassword: string, newPassword: string): Promise<{ skipped: RekeySkip[] }>;
+  /** Re-seals any secret sealed under `candidatePassword` so it opens under
+   *  the codex's CURRENT password. Healthy fields are left byte-identical;
+   *  fields that open under neither password are reported, never touched.
+   *  See `resealStaleSecrets` for why this repair exists. */
+  resealStaleCodexSecrets(
+    candidatePassword: string,
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ): Promise<ResealReport>;
+  /** READ-ONLY scan for secrets that do not open under the codex's current
+   *  password. Writes nothing. Run it before something irreversible — see
+   *  `findStaleSecrets` for why the discovery path exists at all. */
+  scanStaleCodexSecrets(
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ): Promise<StaleScanReport>;
   /** Import a full "1.3" codex export — PLAINTEXT throughout (this action's
    *  whole input contract; `restoreCodexFromBackupEnvelope` has already
    *  decrypted everything by the time this is called) — into an EMPTY
@@ -429,7 +444,15 @@ export interface CodexStoreActions {
    *  only `"parse"|"shape"` stages). See that barrel's own doc comment for
    *  the full explanation; there is currently no public export path for the
    *  class this action actually throws. */
-  importRestoredCodex(plaintextExportJson: string, newPassword: string): Promise<void>;
+  importRestoredCodex(
+    plaintextExportJson: string,
+    newPassword: string,
+    /** OPTIONAL per-field progress. This action re-seals EVERY secret under
+     *  `newPassword` — ~105 PBKDF2-SHA512/600k derivations on a real codex —
+     *  so without it a restore is a multi-minute blank screen (owner report,
+     *  2026-12-07). */
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ): Promise<void>;
   /** Run the Structural Migration Engine (`runStructuralMigration`) against
    *  the live, already-unlocked codex and persist the result. Gets the
    *  current password via `getPassword()` — throws `CodexLockedError`
@@ -1066,8 +1089,168 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
     /** Helper — persist a per-entity slice via the adapter, then update
      *  metadata. Wrapped in try/catch — adapter errors surface as-is
      *  (already CodexAdapterError per the contract). */
+    /**
+     * Ciphertexts this store has already accepted as opening under the
+     * current password. Closure-scoped, per store instance.
+     *
+     * Why a memo and not "verify everything on every write": verifying all
+     * secrets costs ~105 PBKDF2-SHA512/600k derivations (tens of seconds) per
+     * save, which would get the guard disabled within a day. Ciphertexts are
+     * stable at rest, so a write only has to prove the ones it INTRODUCES —
+     * one derivation for a typical edit.
+     */
+    let acceptedSecrets = new Set<string>();
+
+    /** Marker for a refusal raised by the secret-write guard itself, as
+     *  opposed to an adapter/I-O failure. Only the former rolls back
+     *  in-memory state: a disk error has DOCUMENTED best-effort semantics
+     *  (`kickstartCodex`'s own "saveStoaChainSeeds failure propagates,
+     *  leaves disk without identity" contract keeps the in-memory codex),
+     *  whereas a guard refusal means the value must not exist anywhere. */
+    const GUARD_REFUSAL = Symbol("codex-secret-write-refused");
+
+    /** The last slices that reached disk. Restored when a write is refused —
+     *  see `persistAndTouch`. */
+    let lastCommitted: {
+      kadenaSeeds: IStoaChainSeed[];
+      ouroAccounts: IOuroAccount[];
+      pureKeypairs: IPureKeypair[];
+      arweaveSeeds: CodexStoreState["arweaveSeeds"];
+      foreignKeys: CodexStoreState["foreignKeys"];
+      codexIdentity: ICodexIdentity | undefined;
+    } | null = null;
+
+    /**
+     * THE WRITE-TIME INVARIANT: a codex may never acquire a secret sealed
+     * under a password other than its current one.
+     *
+     * Why this exists at all. There is no "codex key" object here — every
+     * secret is encrypted independently (own salt, own derivation) and the
+     * password reaches each of ~38 `encryptStringV2` call sites as a plain
+     * argument. "The codex password" was therefore a CONVENTION, not an
+     * enforced fact: nothing asserted that all secrets share one key.
+     *
+     * That is how the owner's codex (2026-12-06) ended up holding two
+     * passwords: an unvalidated `authenticate()` cached a one-character typo,
+     * and the structural migration then CREATED a field under it. Validating
+     * the unlock closes that one route; this closes the hole, at the single
+     * place every write must pass.
+     *
+     * Refuses the WHOLE write rather than skipping the field — a partially
+     * applied write is how you get the mixed state in the first place.
+     */
+    const guardSecretWrites = async (
+      adapter: CodexAdapter,
+      sealedUnder?: string,
+    ): Promise<CodexAdapter> => {
+      // A ROTATION declares the password it is sealing under, because the
+      // cache still holds the OLD one at that moment — `changeCodexPassword`
+      // re-keys every secret and only re-authenticates afterwards. Without
+      // this, the guard would make password changes impossible.
+      //
+      // Otherwise the cache is read DIRECTLY, never via
+      // `actions.getPassword()`. Two reasons, both load-bearing:
+      //   - `getPassword()` THROWS on a TTL expiry, so routing the guard
+      //     through it would let a cache that lapsed mid-operation abort a
+      //     persist that was fully authorised when it began — the exact
+      //     failure the "F-007 captured-password" discipline exists to
+      //     prevent, and which this codebase already had to fix once.
+      //   - It is an authenticated READ and counts as one, which broke
+      //     `kickstartCodex`'s own "captures the password once at entry"
+      //     guarantee. A guard is an internal invariant check; it has no
+      //     business consuming the auth surface.
+      // A DECLARED rotation is NOT re-verified. The declaration is the
+      // writer stating the key it sealed with, and those ciphertexts were
+      // produced by that very writer moments earlier — re-deriving all of
+      // them proves nothing new and doubles the slowest operation in the
+      // app. Owner-reported 2026-12-07: a restore sat at "Re-sealing 105 of
+      // 105" while this guard silently walked the same 105 fields again (a
+      // restore mounts an EMPTY codex, so nothing was grandfathered and
+      // every field counted as new).
+      //
+      // The guard's actual purpose is untouched: an UNDECLARED write still
+      // verifies everything it introduces, which is where a field sealed
+      // under an unintended key comes from.
+      if (sealedUnder !== undefined) return adapter;
+
+      const password = get().passwordCache?.value;
+      if (password === undefined || password.length === 0) {
+        // Locked, or no cache yet (init/restore paths). Nothing to verify
+        // against — the guard cannot invent an expectation it does not have.
+        return adapter;
+      }
+
+      const verify = async (snapshotLike: CodexSnapshot): Promise<void> => {
+        for (const ref of iterateCodexSecretRefs(snapshotLike)) {
+          const blob = ref.read();
+          if (typeof blob !== "string" || blob.length === 0) continue;
+          // GRANDFATHERED: anything already on disk when this codex loaded.
+          // The guard's job is to stop a codex ACQUIRING a divergent secret,
+          // not to refuse to write a codex that already has one — that would
+          // make an affected codex completely un-writable, including by the
+          // very repair that fixes it.
+          if (acceptedSecrets.has(blob)) continue;
+          // Only self-identifying V2 envelopes are checkable. A value that is
+          // not one is either plaintext-ish consumer data or a legacy V1
+          // blob; neither is the failure mode here (a V2 secret sealed under
+          // a different password), and attempting to "verify" them would
+          // refuse writes this guard has no business refusing.
+          if (!isEncryptedV2(blob)) continue;
+          try {
+            await smartDecrypt(blob, password);
+            acceptedSecrets.add(blob);
+          } catch {
+            const where = `${ref.slice}${ref.id === undefined ? "" : `[${ref.id}]`}.${ref.field}`;
+            const refusal = new Error(
+              `Refusing to persist: ${where} does not open under this codex's ` +
+                `current password. A codex must never hold secrets sealed under ` +
+                `two different passwords — that state is undetectable until ` +
+                `something tries to read the odd one out. The value itself is ` +
+                `not echoed here; it is key material.`,
+            );
+            (refusal as unknown as Record<symbol, unknown>)[GUARD_REFUSAL] = true;
+            throw refusal;
+          }
+        }
+      };
+
+      // Wraps the secret-bearing writers. Every other adapter method passes
+      // straight through, so this cannot change persistence behaviour for
+      // anything that carries no key material.
+      return new Proxy(adapter, {
+        get(target, prop, receiver) {
+          const original = Reflect.get(target, prop, receiver) as unknown;
+          if (typeof original !== "function") return original;
+          if (prop === "saveAll") {
+            return async (snapshot: CodexSnapshot) => {
+              await verify(snapshot);
+              return (original as (s: CodexSnapshot) => Promise<void>).call(target, snapshot);
+            };
+          }
+          if (prop === "saveStoaChainSeeds" || prop === "saveOuroAccounts" ||
+              prop === "savePureKeypairs" || prop === "saveCodexIdentity") {
+            return async (value: unknown) => {
+              // Verified through the SAME inventory the rest of the codebase
+              // uses, by projecting the slice onto an otherwise-empty
+              // snapshot — never a second hand-rolled field list that could
+              // drift from `iterateCodexSecretRefs`.
+              const slice =
+                prop === "saveStoaChainSeeds" ? { kadenaSeeds: value }
+                : prop === "saveOuroAccounts" ? { ouroAccounts: value }
+                : prop === "savePureKeypairs" ? { pureKeypairs: value }
+                : { codexIdentity: value };
+              await verify(slice as unknown as CodexSnapshot);
+              return (original as (v: unknown) => Promise<void>).call(target, value);
+            };
+          }
+          return (original as (...a: unknown[]) => unknown).bind(target);
+        },
+      });
+    };
+
     const persistAndTouch = async (
-      saver: (a: CodexAdapter) => Promise<void>
+      saver: (a: CodexAdapter) => Promise<void>,
+      opts?: { sealedUnder?: string },
     ): Promise<void> => {
       const adapter = get().adapter;
       if (!adapter) {
@@ -1075,13 +1258,42 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
           "Codex store has no adapter wired. Call actions.init(adapter) first."
         );
       }
-      await saver(adapter);
+      // Most actions `set()` their new slices BEFORE persisting, so a refused
+      // write would otherwise leave the rejected value live in memory — the
+      // very mixed state the guard exists to prevent, merely un-persisted.
+      //
+      // Rolling back to the state as of THIS call would be useless for
+      // exactly that reason: by the time we get here the action has already
+      // mutated it. The correct anchor is the last state that actually
+      // COMMITTED, captured below after each success. Refusing a write
+      // returns the store to its last committed state, which is the only
+      // state that is known to be consistent with disk.
+      try {
+        await saver(await guardSecretWrites(adapter, opts?.sealedUnder));
+      } catch (err) {
+        // ONLY a guard refusal rolls back. An adapter/I-O failure keeps the
+        // in-memory codex by design — see GUARD_REFUSAL's own comment.
+        const refused =
+          typeof err === "object" &&
+          err !== null &&
+          (err as Record<symbol, unknown>)[GUARD_REFUSAL] === true;
+        if (refused && lastCommitted !== null) set(lastCommitted);
+        throw err;
+      }
       const meta = await adapter.touch(get().deviceVariant);
       set({
         dirty: true,
         lastUpdatedAt: meta.lastUpdatedAt,
         lastUpdatedDevice: meta.lastUpdatedDevice,
       });
+      lastCommitted = {
+        kadenaSeeds: get().kadenaSeeds,
+        ouroAccounts: get().ouroAccounts,
+        pureKeypairs: get().pureKeypairs,
+        arweaveSeeds: get().arweaveSeeds,
+        foreignKeys: get().foreignKeys,
+        codexIdentity: get().codexIdentity,
+      };
     };
 
     // Closure-scoped (not store state — this is a pure concurrency guard,
@@ -1336,10 +1548,83 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
           duoPrime.mode === "kadena-seed" ? primeCodexSeed!.id : undefined,
       };
 
+      // 10b. "Restore Legacy" (owner request, 2026-12-06) — optionally install
+      // the LEGACY koala seed derived from the very words this codex was
+      // seeded with.
+      //
+      // Who needs it: a user whose ORIGINAL codex was created with koala
+      // words has an on-chain Ouronet account keyed from that OLD derivation.
+      // This new codex derives its chainweb keys the CURRENT way, so it does
+      // not hold the keys that account actually uses — without this they must
+      // add the koala seed by hand afterwards.
+      //
+      // Deliberate properties:
+      //   - NOT prime. The new codex's own prime comes from the current
+      //     derivation; this is an inheritance from a DIFFERENT codex, not a
+      //     displacement inside this one.
+      //   - NO locks written. The existing rule governs undeletability — "a
+      //     SEED is undeletable iff it holds at least one MasterKeyLock
+      //     entry" (`masterKeyLocks.ts`) — and the layer that knows which
+      //     keys the Ouronet master actually uses is the consumer, not this
+      //     action. Special-casing it here would lock a seed on a premise
+      //     this action cannot verify.
+      //   - Silently skipped when the words are not koala: the consumer
+      //     decides whether to OFFER the option, so a flag arriving for
+      //     non-koala words means the user never saw a meaningful choice.
+      //     Fabricating a seed from non-koala words would put keys in the
+      //     codex corresponding to nothing the user owns.
+      let legacyKoalaSeed: IStoaChainSeed | undefined;
+      if (args.restoreLegacyKoalaSeed === true && codexIdSeed.mode === "words") {
+        const words = normaliseKoalaMnemonic(codexIdSeed.value);
+        if (await isKoalaMnemonic(words)) {
+          // The SAME derivation the prime kadena-seed path uses above — one
+          // code path, not a second one that could drift from it.
+          const legacy0 = await StoaChainWalletBuilder.createWalletPairFromMnemonic(
+            words, words, 0, "koala"
+          );
+          const legacy1 = await StoaChainWalletBuilder.createWalletPairFromMnemonic(
+            words, words, 1, "koala"
+          );
+          legacyKoalaSeed = {
+            id: newId(),
+            name: FORMER_CODEX_PRIME_SEED,
+            seedType: "koala",
+            version: "2",
+            index: 0,
+            // Sealed from the NORMALISED string — the exact value detection
+            // approved. A mnemonic stored with stray whitespace would derive
+            // different keys than the one validated, a mismatch that only
+            // surfaces when someone tries to sign with it.
+            secret: await encryptStringV2(words, ck),
+            main: `k:${legacy0.publicKey}`,
+            accounts: [
+              { index: 0, publicKey: legacy0.publicKey, name: `${FORMER_CODEX_PRIME_SEED} #0` },
+              { index: 1, publicKey: legacy1.publicKey, name: `${FORMER_CODEX_PRIME_SEED} #1` },
+            ],
+          } as unknown as IStoaChainSeed;
+        }
+      }
+
       // 11. Assemble the next slices and commit atomically in one set().
       const nextStoaChainSeeds: IStoaChainSeed[] = [];
       if (primeCodexSeed) nextStoaChainSeeds.push(primeCodexSeed);
       if (primeOuroAccountSeed) nextStoaChainSeeds.push(primeOuroAccountSeed);
+      // Appended LAST so it never precedes this codex's own seeds.
+      if (legacyKoalaSeed) nextStoaChainSeeds.push(legacyKoalaSeed);
+
+      // The active wallet is chosen from THIS codex's own seeds, explicitly
+      // excluding the legacy one.
+      //
+      // Appending last is not sufficient on its own: with
+      // `duoPrime: auto-pure-keys` + `codexPrimeSeed: reuse-codexid-*`,
+      // NEITHER prime seed exists, so the legacy seed would be
+      // `nextStoaChainSeeds[0]` and a brand-new codex would open on the
+      // user's OLD seed. A legacy inheritance must never become the active
+      // wallet of the codex that inherited it; with no other seed the codex
+      // simply has no active wallet until the user picks one, which is the
+      // honest state. (Caught by this feature's own
+      // "does NOT displace the codex's own prime seed or account" case.)
+      const ownSeeds = nextStoaChainSeeds.filter((seed) => seed.id !== legacyKoalaSeed?.id);
       const nextPureKeypairs: IPureKeypair[] = [codexGuard];
       if (duoPurePrime) nextPureKeypairs.push(duoPurePrime[0], duoPurePrime[1]);
       const nextOuroAccounts: IOuroAccount[] = [codexPrime];
@@ -1349,7 +1634,7 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
         pureKeypairs: nextPureKeypairs,
         kadenaSeeds: nextStoaChainSeeds,
         ouroAccounts: nextOuroAccounts,
-        activeStoaChainWalletId: nextStoaChainSeeds[0]?.id ?? null,
+        activeStoaChainWalletId: ownSeeds[0]?.id ?? null,
         activeOuroAccountId: codexPrime.id,
         // 2026-09-27: a freshly-kickstarted codex's data shape already matches
         // CURRENT_SCHEMA_VERSION today -- there is no 0->1 migration to run --
@@ -1656,6 +1941,29 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
                 migrated.codexMasterSeed?.chainwebSeedId
               )?.id ?? null,
           });
+
+          // Seed the rollback anchor from what was just LOADED — this is a
+          // committed state by definition. Without it the very first write
+          // of a session has nothing to roll back to, so a refused write
+          // would leave its rejected value live in memory.
+          // Grandfather every ciphertext that was already on disk. A codex
+          // that ALREADY contains a divergent secret must stay writable —
+          // otherwise the repair could never persist.
+          for (const ref of iterateCodexSecretRefs(
+            get() as unknown as CodexSnapshot,
+          )) {
+            const blob = ref.read();
+            if (typeof blob === "string" && blob.length > 0) acceptedSecrets.add(blob);
+          }
+
+          lastCommitted = {
+            kadenaSeeds: get().kadenaSeeds,
+            ouroAccounts: get().ouroAccounts,
+            pureKeypairs: get().pureKeypairs,
+            arweaveSeeds: get().arweaveSeeds,
+            foreignKeys: get().foreignKeys,
+            codexIdentity: get().codexIdentity,
+          };
         } catch (e) {
           set({
             ready: false,
@@ -1698,19 +2006,81 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
         // Persist the fully re-keyed snapshot (adapter-guarded + touch), then
         // mirror the re-keyed secret slices into state and re-cache the session
         // under the new password so signing / seed-reveal keep working.
-        await persistAndTouch((a) => a.saveAll(rekeyed));
+        await persistAndTouch((a) => a.saveAll(rekeyed), { sealedUnder: newPassword });
         set({
           kadenaSeeds: rekeyed.kadenaSeeds,
           ouroAccounts: rekeyed.ouroAccounts,
           pureKeypairs: rekeyed.pureKeypairs,
           foreignKeys: rekeyed.foreignKeys ?? [],
+          // `arweaveSeeds` was MISSING here (found 2026-12-06): rekey
+          // re-encrypts them and `saveAll` persists them, but in-memory state
+          // kept the OLD ciphertext, so every Arweave-seed read for the rest
+          // of the session decrypted under a password that no longer matched
+          // — until a reload silently "fixed" it.
+          arweaveSeeds: rekeyed.arweaveSeeds ?? [],
           codexIdentity: rekeyed.codexIdentity,
         });
         get().actions.authenticate(newPassword);
         return { skipped };
       },
 
-      async importRestoredCodex(plaintextExportJson: string, newPassword: string) {
+      async scanStaleCodexSecrets(
+        onProgress?: (done: number, total: number, stage: string) => void,
+      ) {
+        // Read-only by construction — `findStaleSecrets` never writes, and
+        // this action deliberately performs no persist and no `set`, so a
+        // scan can never mutate or dirty the codex.
+        return findStaleSecrets(
+          buildForeignKeySnapshot(get(), get().foreignKeys),
+          get().actions.getPassword(),
+          onProgress,
+        );
+      },
+
+      async resealStaleCodexSecrets(
+        candidatePassword: string,
+        onProgress?: (done: number, total: number, stage: string) => void,
+      ) {
+        // Repairs secrets sealed under a DIFFERENT password than this
+        // codex's current one — the 2026-12-06 incident, where an
+        // unvalidated unlock let a one-character typo be cached and the
+        // structural migration then CREATED `arweaveSeeds[].wordsSecret`
+        // under it. Exactly one field of 105 ended up on the wrong key, and
+        // nothing surfaced it until a backup touched that field.
+        //
+        // The current password comes from the live cache, never from the
+        // caller: this is a repair, not a rotation, and the destination key
+        // must be the one the codex is actually using.
+        const currentPassword = get().actions.getPassword();
+        const current = buildForeignKeySnapshot(get(), get().foreignKeys);
+        const { snapshot: repaired, report } = await resealStaleSecrets(
+          current,
+          currentPassword,
+          candidatePassword,
+          onProgress,
+        );
+
+        // Nothing changed ⇒ touch nothing. A no-op repair must not rewrite
+        // the codex or bump its `lastUpdatedAt`.
+        if (report.repaired.length === 0) return report;
+
+        await persistAndTouch((a) => a.saveAll(repaired));
+        set({
+          kadenaSeeds: repaired.kadenaSeeds,
+          ouroAccounts: repaired.ouroAccounts,
+          pureKeypairs: repaired.pureKeypairs,
+          foreignKeys: repaired.foreignKeys ?? [],
+          arweaveSeeds: repaired.arweaveSeeds ?? [],
+          codexIdentity: repaired.codexIdentity,
+        });
+        return report;
+      },
+
+      async importRestoredCodex(
+        plaintextExportJson: string,
+        newPassword: string,
+        onProgress?: (done: number, total: number, stage: string) => void,
+      ) {
         // Restore is a from-nothing recovery path, never a merge — refuse
         // BEFORE any parse/decrypt/persist work, mirroring
         // recoverCodexFromMnemonic's own refuse-on-conflict directness
@@ -1778,7 +2148,24 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
           try {
             reencryptedJson = await reencryptBackupSecretFields(plaintextExportJson, {
               decryptField: async (p) => p,
-              encryptField: async (p) => encryptStringV2(p, newPassword),
+              // LEGACY-ENVELOPE GUARD (2026-12-06). This action's contract is
+              // "plaintext in", and for envelopes built after the
+              // full-coverage fix that holds for every secret path. Envelopes
+              // built BEFORE it only decrypted three paths, so a legacy
+              // envelope still carries V2 CIPHERTEXT in
+              // `kadenaWallets`/`ouronetWallets` — which this (now wider)
+              // walk would otherwise encrypt a SECOND time, leaving a
+              // ciphertext-of-ciphertext that no single password can open.
+              // Passing an already-sealed envelope through unchanged
+              // preserves exactly the pre-fix behaviour for those backups
+              // (they still need their original codex password) instead of
+              // corrupting them further. A real plaintext secret — a
+              // mnemonic, a JWK, a hex key — is never a valid V2 envelope,
+              // so this cannot mis-fire on the intended input.
+              encryptField: async (p) =>
+                isEncryptedV2(p) ? p : encryptStringV2(p, newPassword),
+              onProgress: (done, total, field) =>
+                onProgress?.(done, total, `Re-sealing ${field}`),
             });
           } catch (cause) {
             throw new CodexImportError("decrypt", messageOf(cause), cause);
@@ -1869,7 +2256,11 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
             codexMasterSeed: fields.codexMasterSeed,
             migrationProgress: fields.migrationProgress,
           };
-          await persistAndTouch((a) => a.saveAll(snapshot));
+          // A RESTORE is a rotation too: every secret in `snapshot` was just
+          // re-sealed under `newPassword`, while the cache (if any) holds
+          // something else entirely. Declared, for the same reason
+          // `changeCodexPassword` declares it.
+          await persistAndTouch((a) => a.saveAll(snapshot), { sealedUnder: newPassword });
           set({
             kadenaSeeds: snapshot.kadenaSeeds,
             ouroAccounts: snapshot.ouroAccounts,

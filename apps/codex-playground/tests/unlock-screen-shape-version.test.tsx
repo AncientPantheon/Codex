@@ -29,6 +29,20 @@ vi.mock("@ancientpantheon/codex-ouronet/hooks", () => ({
   }),
 }));
 
+// The screen pre-flights the typed password against the real keyring before
+// caching it (2026-12-06 owner report: a 12-character mistype of a
+// 13-character password unlocked the codex anyway). In the app it always
+// renders inside <CodexProvider> — `EncryptedSession` is mounted within one —
+// but this file renders it bare to pin the label alone, so both seams are
+// stubbed. Neither is exercised here: nothing in this file submits the form.
+vi.mock("@ancientpantheon/codex-ouronet/provider", () => ({
+  useCodexStore: () => ({ getState: () => ({}) }),
+}));
+
+vi.mock("@ancientpantheon/codex-ouronet/rekey", () => ({
+  verifyCodexPassword: async () => "correct",
+}));
+
 import { UnlockScreen } from "../src/UnlockScreen";
 
 afterEach(() => {

@@ -42,3 +42,9 @@ export {
 export type {
   BitStringAccount,
 } from "./rebuildFullKey.js";
+
+// "Restore Legacy" (owner request, 2026-12-06): koala-word detection for the
+// creation wizard's optional legacy-seed step. Exported from the package so
+// OuronetUI can decide whether to SHOW that step without knowing that koala
+// is BIP39.
+export { isKoalaMnemonic, normaliseKoalaMnemonic } from "./legacyKoala.js";

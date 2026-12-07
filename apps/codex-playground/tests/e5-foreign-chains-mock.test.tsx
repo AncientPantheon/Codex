@@ -1172,6 +1172,43 @@ describe("T6 — real sendFrom/estimateFee wiring in buildRealPanelDeps", () => 
     ).rejects.toThrow();
   });
 
+  // Owner-reported bug: a real codex backup died showing nothing but the
+  // crypto primitive's own bare `AES-GCM auth-tag failure`. This is the FIRST
+  // decrypt the backup path performs (before the envelope's own per-field
+  // walk), so it is one of the two places that error can come from — and it
+  // named neither the entry nor what the failure means, leaving the owner
+  // unable to tell a wrong-password situation from a single stale entry.
+  it("a failing decryptArweaveKey names the offending foreign-key entry and keeps the original error as `cause`", async () => {
+    const persistence = createArweaveKeyPersistence({
+      getPassword: () => SEND_PASSWORD,
+      addForeignKey: async () => {},
+    });
+    const entry = await persistence.generateArweaveKey({ jwk: throwawayArweaveKeyfile });
+
+    // A DIFFERENT password than the one the entry was sealed under — the real
+    // shape of a `rekeyCodex` skip-not-drop straggler.
+    const wrongPasswordPersistence = createArweaveKeyPersistence({
+      getPassword: () => `${SEND_PASSWORD}-not-the-sealing-password`,
+      addForeignKey: async () => {},
+    });
+
+    let thrown: Error | undefined;
+    try {
+      await wrongPasswordPersistence.decryptArweaveKey(entry);
+    } catch (e) {
+      thrown = e as Error;
+    }
+
+    expect(thrown).toBeDefined();
+    // Names WHICH entry, and the field — not just the primitive's complaint.
+    expect(thrown!.message).toContain(entry.id);
+    expect(thrown!.message).toContain("encryptedKeyfile");
+    // Still quotes the underlying crypto failure, and preserves the typed
+    // original so callers that switch on it keep working.
+    expect(thrown!.message).toContain("auth-tag");
+    expect((thrown as Error & { cause?: unknown }).cause).toBeInstanceOf(Error);
+  }, 30_000);
+
   it("sendFrom decrypts, then buildSends, then posts, in that order, with the request's exact params", async () => {
     const persistence = createArweaveKeyPersistence({
       getPassword: () => SEND_PASSWORD,

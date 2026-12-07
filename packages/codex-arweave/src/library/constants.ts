@@ -29,20 +29,30 @@ export const UPLOAD_PERMANENCE_WARNING =
 /**
  * The mandatory, distinct permanence warning surfaced BEFORE a codex-backup
  * upload (`CodexBackupArea`) — never `UPLOAD_PERMANENCE_WARNING`'s text. A
- * codex backup carries a stronger, specific risk than a regular upload: the
- * codex password AT THE TIME OF THIS UPLOAD becomes the only thing protecting
- * every secret in the backup, permanently, with no rotation or revocation
- * possible once posted. This is a first-class exported value the confirm
- * dialog renders verbatim — never a buried log line.
+ * codex backup carries a stronger, specific risk than a regular upload, but
+ * NOT the one this text used to describe (owner-reported bug, fixed here):
+ * the codex PASSWORD plays no role at all in protecting a backup — it is
+ * used only transiently, during the upload, to read the already-stored
+ * fields before they are re-encrypted under the envelope scheme
+ * (`docs/work/codex-backup-envelope-encryption/design.md`). The REAL
+ * long-term protection is the Master Seed words and/or the Codex Identity's
+ * Standard Apollo secret (confirmed against `backupCodexToLibrary`,
+ * `packages/codex-arweave/src/library/flow.ts` — both DEKs are wrapped
+ * under those bitstrings, never under `codexPassword`). Either one alone
+ * restores it; there is no rotation or revocation once posted. This is a
+ * first-class exported value the confirm dialog renders verbatim — never a
+ * buried log line.
  */
 export const CODEX_BACKUP_PERMANENCE_WARNING =
-  "Backing up your codex to Arweave is PERMANENT and PUBLIC. The codex " +
-  "password you use RIGHT NOW becomes the ONLY thing protecting every secret " +
-  "in this backup, FOREVER — there is no rotation and no revocation once it " +
-  "is posted. If this password is ever guessed, leaked, or brute-forced, " +
-  "every secret in this backup is exposed permanently. This is different " +
-  "from a regular upload: review that your codex password is strong before " +
-  "confirming.";
+  "Backing up your codex to Arweave is PERMANENT and PUBLIC. Your CURRENT " +
+  "codex password plays NO part in protecting it — this backup is unlocked " +
+  "only by your Master Seed words and/or your Codex Identity's Standard " +
+  "Apollo secret, either one alone being sufficient to restore it. There is " +
+  "no rotation and no revocation once this is posted: whoever holds either " +
+  "of those secrets can decrypt this specific backup, forever. Guard your " +
+  "Master Seed words and Standard Apollo the same way you'd guard this " +
+  "backup itself. You can optionally add a PIN to either one, on the next " +
+  "screen, for extra protection.";
 
 /**
  * The disclaimer surfaced in the Upload area once `"nft-data"` is the chosen

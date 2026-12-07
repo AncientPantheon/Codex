@@ -36,9 +36,15 @@ describe("CreateCodexScreen", () => {
     await user.click(screen.getByRole("button", { name: /create codex/i }));
 
     expect(onCreate).toHaveBeenCalledTimes(1);
+    // The payload gained `restoreLegacyKoalaSeed` with "Restore Legacy"
+    // (2026-12-06). Asserted in full rather than loosened to `objectContaining`
+    // — these DALOS words are not koala, so the correct value is a definite
+    // `false`, and pinning it keeps this case able to catch a default that
+    // silently flips to installing a legacy seed nobody asked for.
     expect(onCreate).toHaveBeenCalledWith({
       password: "dev-throwaway-password",
       words: "orbit lantern meadow cobalt granite ember",
+      restoreLegacyKoalaSeed: false,
     });
   });
 

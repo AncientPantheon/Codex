@@ -167,6 +167,117 @@ describe("NetworkSettingsCard — manual field enable/disable", () => {
   });
 });
 
+// Owner request: switching between known endpoints (e.g. real mainnet vs a
+// local testbed) shouldn't require re-typing a URL every time. `presets` is
+// OPTIONAL and entirely caller-injected (keyed by chainId, same as `urls`) —
+// the card stays chain-blind; it has no idea what any of these mean.
+describe("NetworkSettingsCard — per-chain URL presets (optional, caller-injected)", () => {
+  it("renders no presets dropdown for a chain when none are supplied (backward compatible)", () => {
+    render(
+      <NetworkSettingsCard
+        model={model({ chains: [row({ chainId: "x", status: "live-local" })] })}
+        onSetChainUrl={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("network-presets-x")).toBeNull();
+  });
+
+  it("renders a presets dropdown only for chains that have presets, leaving others untouched", () => {
+    render(
+      <NetworkSettingsCard
+        model={model({
+          chains: [
+            row({ chainId: "x", status: "live-local" }),
+            row({ chainId: "y", status: "live-local" }),
+          ],
+        })}
+        onSetChainUrl={vi.fn()}
+        presets={{ x: [{ label: "Preset One", url: "https://one.example" }] }}
+      />,
+    );
+
+    expect(screen.getByTestId("network-presets-x")).toBeInTheDocument();
+    expect(screen.queryByTestId("network-presets-y")).toBeNull();
+  });
+
+  it("lists every injected preset's label, plus a neutral placeholder option", () => {
+    render(
+      <NetworkSettingsCard
+        model={model({ chains: [row({ chainId: "x", status: "live-local" })] })}
+        onSetChainUrl={vi.fn()}
+        presets={{
+          x: [
+            { label: "Real mainnet", url: "https://real.example" },
+            { label: "Local testbed", url: "http://localhost:9999" },
+          ],
+        }}
+      />,
+    );
+
+    const select = screen.getByTestId("network-presets-x") as HTMLSelectElement;
+    const optionLabels = Array.from(select.options).map((o) => o.textContent);
+    expect(optionLabels).toContain("Real mainnet");
+    expect(optionLabels).toContain("Local testbed");
+  });
+
+  it("selecting a preset calls onSetChainUrl(chainId, presetUrl) — the SAME write contract typing does", () => {
+    const onSetChainUrl = vi.fn();
+    render(
+      <NetworkSettingsCard
+        model={model({ chains: [row({ chainId: "x", status: "live-local" })] })}
+        onSetChainUrl={onSetChainUrl}
+        presets={{
+          x: [
+            { label: "Real mainnet", url: "https://real.example" },
+            { label: "Local testbed", url: "http://localhost:9999" },
+          ],
+        }}
+      />,
+    );
+
+    const select = screen.getByTestId("network-presets-x") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "http://localhost:9999" } });
+
+    expect(onSetChainUrl).toHaveBeenCalledWith("x", "http://localhost:9999");
+  });
+
+  it("the presets dropdown reflects the CURRENT url when it matches a known preset", () => {
+    render(
+      <NetworkSettingsCard
+        model={model({ chains: [row({ chainId: "x", status: "live-local" })] })}
+        onSetChainUrl={vi.fn()}
+        urls={{ x: "http://localhost:9999" }}
+        presets={{
+          x: [
+            { label: "Real mainnet", url: "https://real.example" },
+            { label: "Local testbed", url: "http://localhost:9999" },
+          ],
+        }}
+      />,
+    );
+
+    const select = screen.getByTestId("network-presets-x") as HTMLSelectElement;
+    expect(select.value).toBe("http://localhost:9999");
+  });
+
+  it("disables the presets dropdown under the same conditions as the text field (disabled/locked)", () => {
+    render(
+      <NetworkSettingsCard
+        model={model({
+          locked: true,
+          chains: [row({ chainId: "x", status: "live-local", manualFieldEnabled: true })],
+        })}
+        onSetChainUrl={vi.fn()}
+        presets={{ x: [{ label: "Real mainnet", url: "https://real.example" }] }}
+      />,
+    );
+
+    const select = screen.getByTestId("network-presets-x") as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+  });
+});
+
 describe("NetworkSettingsCard — locked read-only", () => {
   it("renders every field read-only when the model is locked, even for otherwise-editable chains", () => {
     render(

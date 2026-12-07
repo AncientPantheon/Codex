@@ -28,8 +28,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within, cleanup, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, within, cleanup, fireEvent, act } from "@testing-library/react";
 
 import { PinKeypad } from "../src/panel/PinKeypad";
 
@@ -247,5 +247,68 @@ describe("PinKeypad — cancel", () => {
 
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onComplete).not.toHaveBeenCalled();
+  });
+});
+
+// Owner request: catching a mistyped digit was impossible — the buffer
+// showed only a masked dot count, never the digits. Mirrors the standard
+// phone-keypad pattern: the just-typed digit shows in plain text briefly,
+// then masks itself — every OTHER digit (earlier, or after the window
+// elapses) stays a dot throughout. The buffered/submitted PIN itself is
+// completely unaffected either way (display-only).
+describe("PinKeypad — briefly reveals the just-typed digit, then masks it", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows the just-typed digit in plain text immediately, with every earlier digit still masked", () => {
+    vi.useFakeTimers();
+    const { container } = render(<PinKeypad {...makeProps()} />);
+
+    typePin(container, "1");
+    expect(screen.getByTestId("pin-keypad-buffer").textContent).toBe("1");
+
+    typePin(container, "2");
+    // "1" is no longer the most recent digit — masked; "2" is now revealed.
+    expect(screen.getByTestId("pin-keypad-buffer").textContent).toBe("•2");
+  });
+
+  it("masks the revealed digit again once the reveal window elapses (~1s)", () => {
+    vi.useFakeTimers();
+    const { container } = render(<PinKeypad {...makeProps()} />);
+
+    typePin(container, "7");
+    expect(screen.getByTestId("pin-keypad-buffer").textContent).toBe("7");
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId("pin-keypad-buffer").textContent).toBe("•");
+  });
+
+  it("typing a new digit immediately re-arms the reveal window for that new digit", () => {
+    vi.useFakeTimers();
+    const { container } = render(<PinKeypad {...makeProps()} />);
+
+    typePin(container, "3");
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId("pin-keypad-buffer").textContent).toBe("•");
+
+    typePin(container, "4");
+    // Buffer is now "34" (2 digits) — "3" masked (no longer most recent),
+    // "4" revealed (the new most-recent digit).
+    expect(screen.getByTestId("pin-keypad-buffer").textContent).toBe("•4");
+  });
+
+  it("the typed PIN itself (what onComplete/onSubmit receives) is unaffected by the reveal — display-only", () => {
+    const onComplete = vi.fn();
+    const { container } = render(<PinKeypad {...makeProps({ mode: "enter", onComplete })} />);
+
+    typePin(container, "123456");
+    fireEvent.click(screen.getByTestId("pin-keypad-submit"));
+
+    expect(onComplete).toHaveBeenCalledWith("123456");
   });
 });

@@ -39,7 +39,10 @@ import throwawayKeyfile from "./fixtures/throwaway-arweave-keyfile.json" assert 
 
 const ARWEAVE_ADDRESS = "tzXauR_QBlPW3ZRey3xBzaiDqPqLfiqWk1SWmk2BjM4";
 const fixtureJwk = throwawayKeyfile as unknown as ArweaveJwk;
-const fakePool = { pick: () => ARWEAVE_ADDRESS } as unknown as GatewayPool;
+const fakePool = {
+  pick: () => ARWEAVE_ADDRESS,
+  getActiveEndpoint: () => "https://arweave.net",
+} as unknown as GatewayPool;
 
 beforeEach(() => {
   cleanup();

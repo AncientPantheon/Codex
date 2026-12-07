@@ -55,6 +55,7 @@ import {
   openUrl,
   rebuildLibrary,
   backupCodexToLibrary,
+  findCodexBackupUploads,
   type LibraryEntry,
   type LibraryStore,
 } from "@ancientpantheon/codex-arweave";
@@ -433,7 +434,26 @@ export function createArweaveKeyPersistence({
     addForeignKey,
     decryptArweaveKey: async (entry) => {
       const password = getPassword();
-      const plaintext = await smartDecrypt(entry.encryptedKeyfile, password);
+      // Owner-reported bug: a real backup failed showing nothing but this
+      // primitive's own bare `AES-GCM auth-tag failure` — naming neither the
+      // entry nor what the condition actually is. This is the FIRST decrypt
+      // the backup path performs, so it is one of the two sites that error
+      // can originate from (the other being the envelope's own per-field
+      // walk, `reencryptBackupSecretFields`, which attributes it the same
+      // way). The original error is preserved verbatim as `cause` and its
+      // message quoted, never replaced, so callers that need the typed
+      // `WrongPasswordError` can still reach it.
+      let plaintext: string;
+      try {
+        plaintext = await smartDecrypt(entry.encryptedKeyfile, password);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Could not decrypt foreignKeys[${entry.id}].encryptedKeyfile: ${detail}. ` +
+            `The codex is unlocked with a password that does not open this key.`,
+          { cause: err },
+        );
+      }
       return JSON.parse(plaintext) as ArweaveJwk;
     },
     ...(deleteForeignKey !== undefined ? { deleteForeignKey } : {}),
@@ -1297,6 +1317,7 @@ export function buildRealPanelDeps({
     backupCodex: async (
       payload: string,
       pins?: { masterSeedPin?: string; standardApolloPin?: string },
+      onEnvelopeProgress?: (done: number, total: number, stage: string) => void,
     ) => {
       if (getExportJson === undefined) {
         throw new Error(
@@ -1304,7 +1325,6 @@ export function buildRealPanelDeps({
             "`getExportJson` (useCodexBackup().exportForCloud) into buildRealPanelDeps.",
         );
       }
-      const jwk = await decryptArweaveKey(findEntryForAddress(foreignKeys, ownerAddress));
       // DEFERRED fee cap: `backupCodexToLibrary` resolves this against the
       // byte length of what it ACTUALLY posts (the opaque dual-key envelope
       // blob), which is bigger than `payload` (the plaintext export) and
@@ -1340,6 +1360,10 @@ export function buildRealPanelDeps({
       // ONE eligibility check per backup call — never a second RSA-4096
       // re-derivation for the same logical action (see
       // `resolveRestoreEligibility`'s own doc comment).
+      // `total: 0` — a single ~6.7 s RSA-4096 re-derivation with no internal
+      // granularity. Reported as a NAMED stage so the longest silent gap in
+      // the whole backup is at least explained.
+      onEnvelopeProgress?.(0, 0, "Checking seed-restore eligibility (RSA-4096)…");
       const eligible = await resolveRestoreEligibility();
       if (
         !eligible ||
@@ -1356,20 +1380,86 @@ export function buildRealPanelDeps({
         );
       }
 
+      // THE PERMAWEB ENTRY POINT IS THE MASTER SEED'S ARWEAVE POSITION #0.
+      //
+      // A codex backup is signed and paid for by the PRIME ARWEAVE SEED'S
+      // position-#0 key — never by whatever account happens to be the
+      // configured `address`. Owner ruling, 2026-12-07.
+      //
+      // This is not a preference, it is what makes the backup RECOVERABLE.
+      // Restore derives exactly one address from the seed words
+      // (`deriveArweaveSeedAtPositionZero`) and queries for backups owned by
+      // it. A backup posted from any other account is invisible to seed-word
+      // recovery forever — and if that account was an IMPORTED key, nothing
+      // can ever re-derive it, so the artifact survives on the permaweb and
+      // can never be found by the person it was made for.
+      //
+      // That is not hypothetical: two real backups were posted from an
+      // imported key ("FatHippo", `seedId: null`) because this line used to
+      // read `findEntryForAddress(foreignKeys, ownerAddress)`. Both are
+      // permanently unrecoverable from seed words.
+      const primeZeroEntry = foreignKeys.find(
+        (entry) => entry.seedId === primeArweaveSeedId && entry.index === 0,
+      );
+      if (primeZeroEntry === undefined) {
+        throw new Error(
+          "Real codex backup must be posted from the Prime Arweave Seed's " +
+            "position #0 key — the one your Master Seed words derive — because " +
+            "that is the only address a seed-words restore can look under. No " +
+            "position #0 key was found for this codex's Prime Arweave Seed. " +
+            "Derive it first; backing up from any other account would produce " +
+            "an upload you could never recover from your seed words.",
+        );
+      }
+      const jwk = await decryptArweaveKey(primeZeroEntry);
+      // Owner-reported bug, fixed: captured HERE, immediately after
+      // `decryptArweaveKey`'s own successful password-gated read — proof the
+      // codex was genuinely unlocked a moment ago — rather than re-read LATER
+      // (for `codexPassword` below), after the slow eligibility re-derivation
+      // and both reveal calls. A password-cache TTL ticking over in THAT
+      // window used to fail an already-proven-unlocked backup with a bare
+      // "Codex is locked" error. Mirrors this codebase's own established
+      // "capture the password once, up front" discipline (`store.ts`'s
+      // documented "F-007 Captured-password semantic": "a TTL expiry that
+      // lands mid-flight does NOT abort" the operation it protects).
+      const capturedPassword = getPassword === undefined ? undefined : getPassword();
+
       const [primeArweaveSeedBitstring, standardApolloBitstring] = await Promise.all([
         revealArweaveSeedSecret(primeArweaveSeedId),
         revealStandardApolloBitstring(),
       ]);
-      if (
-        primeArweaveSeedBitstring === null ||
-        primeArweaveSeedBitstring === "" ||
-        standardApolloBitstring === null ||
-        standardApolloBitstring === ""
-      ) {
+      // Each wrap source is reported SEPARATELY, and a missing Codex
+      // Identity is reported as the setup gap it is rather than as a
+      // transient glitch. The previous single message named neither source
+      // and advised "try again once the codex is unlocked" — advice that is
+      // simply wrong when the codex has no Codex Identity to wrap with, and
+      // that cost the owner a full retry cycle.
+      const masterSeedMissing =
+        primeArweaveSeedBitstring === null || primeArweaveSeedBitstring === "";
+      const standardApolloMissing =
+        standardApolloBitstring === null || standardApolloBitstring === "";
+
+      // A MISSING Codex Identity is not an error. The Codex Identity is
+      // optional (and still being designed); `CodexIdPage`'s own backup copy
+      // says "protected under your Master Seed AND/OR Codex Identity". So an
+      // absent Standard Apollo half simply means this envelope is wrapped
+      // under the Master Seed alone — `backupCodexToLibrary` accepts that and
+      // emits no Standard Apollo wrap tags.
+      //
+      // Only the Master Seed is genuinely required here, because it is this
+      // codex's one remaining wrap source. An earlier revision of this guard
+      // refused outright whenever Standard Apollo was absent, which made the
+      // backup impossible for a codex that was versioned, sealed and
+      // Permaweb-Eligible — and said so with "a locked codex or a transient
+      // reveal failure... try again once the codex is unlocked", advice that
+      // could never work.
+      if (masterSeedMissing) {
         throw new Error(
-          "Real codex backup could not read this codex's envelope-wrap " +
-            "secrets right now (a locked codex or a transient reveal " +
-            "failure) — try again once the codex is unlocked.",
+          "Real codex backup could not read the Prime Arweave Seed's " +
+            "bitstring (the Master Seed wrap source). The codex is unlocked " +
+            "and the password is correct — an earlier key decrypt in this " +
+            "same backup succeeded — so this is a problem reading that " +
+            "specific seed rather than a lock or a password issue.",
         );
       }
 
@@ -1392,9 +1482,22 @@ export function buildRealPanelDeps({
         jwk,
         maxRewardWinston,
         onSuccess: onBackupSuccess,
-        codexPassword: getPassword(),
+        // The EARLY-captured value, not a fresh `getPassword()` read — see
+        // this function's own `capturedPassword` comment above. The `!` is
+        // safe: the `getPassword === undefined` branch a few lines above
+        // already throws before reaching here, so `capturedPassword` was
+        // necessarily assigned a real string, never left `undefined`.
+        codexPassword: capturedPassword!,
+        // Envelope-preparation progress, forwarded verbatim to the panel's
+        // determinate bar. This is the phase that actually takes the time:
+        // one PBKDF2-SHA512/600k derivation per secret field (~105 on a real
+        // codex), which used to render as a motionless "Backing up…".
+        onEnvelopeProgress,
         primeArweaveSeedBitstring,
-        standardApolloBitstring,
+        // `undefined`, never `null`/`""` — flow.ts's "at least one wrap
+        // source" check reads an absent source as absent, and wraps under
+        // the Master Seed alone.
+        standardApolloBitstring: standardApolloMissing ? undefined : standardApolloBitstring,
         cryptoSeam,
         masterSeedPin: pins?.masterSeedPin,
         standardApolloPin: pins?.standardApolloPin,
@@ -1435,6 +1538,15 @@ export function buildRealPanelDeps({
     // honest "not registered" degradation `resolveRestoreEligibility`-style
     // seams in this file already follow (never an error, never a silent
     // empty list indistinguishable from "zero uploads so far").
+    // The PERMAWEB's own record of this owner's backups. Reuses the exact
+    // query `RestoreCodexWizard` uses to find backups from seed words — one
+    // implementation, not a second that could disagree with the restore path
+    // about what exists. Needs no Codex Identity and touches no chain.
+    listPermawebUploads: async () => {
+      if (ownerAddress === undefined || ownerAddress === "") return [];
+      return findCodexBackupUploads(resolvedPool, ownerAddress);
+    },
+
     getArweaveUploadHistory: async (codexId: string) => {
       const registered = await isCodexIdentityRegisteredOnChain(codexId);
       if (!registered) return { registered: false, uploads: [] };

@@ -32,6 +32,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -71,7 +72,10 @@ import type {
 import { MemoryCodexAdapter } from "@ancientpantheon/codex-ouronet/adapters";
 import { detectCodexShapeVersion } from "@ancientpantheon/codex-core";
 import type { NetworkSettingsModel } from "@ancientpantheon/codex-core";
-import { encryptStringV2 } from "@stoachain/stoa-core/crypto";
+import { encryptStringV2, smartDecrypt } from "@stoachain/stoa-core/crypto";
+import { createGatewayPool } from "@ancientpantheon/arweave-core";
+import { RestoreCodexWizard } from "@ancientpantheon/codex-arweave/panel";
+import { openUrl as openArweaveUrl } from "@ancientpantheon/codex-arweave";
 import type { KeygenProgress } from "@ancientpantheon/codex-arweave/seeds";
 
 import { UnlockScreen } from "./UnlockScreen";
@@ -93,6 +97,7 @@ import { createKeygenWorker } from "./realArweaveAdapter";
 // Mock+offline by DEFAULT; the mock ⇄ real toggle drives the mode.
 import { ForeignChainsWiring } from "./ForeignChainsWiring";
 import { ARWEAVE_WIRING_MODE_REAL } from "./ForeignChainsWiring";
+import { DEFAULT_GATEWAY_URL } from "./ArweaveModeToggle";
 import {
   loadNetworkSettings,
   saveNetworkSettings,
@@ -114,13 +119,31 @@ import "./app.css";
 // Injected by vite.config `define` from @ancientpantheon/codex-ouronet's version.
 declare const __CODEX_VERSION__: string;
 
+/**
+ * Owner request: switching the Arweave gateway between real mainnet and the
+ * local testbed (`apps/local-permaweb-server`, `docs/work/local-permaweb-testbed/`)
+ * shouldn't require re-typing a URL every time — `NetworkSettingsCard`'s
+ * `presets` dropdown (CodexSettingsSection → Network) picks from this list
+ * via the SAME `onSetChainUrl`/`setChainUrl` write path the manual field
+ * already uses; the local entry's port must match that server's own
+ * `LocalHost/registry.json` entry (`local-permaweb`, currently 3018).
+ */
+const ARWEAVE_GATEWAY_PRESETS = [
+  { label: "Real Arweave mainnet", url: DEFAULT_GATEWAY_URL },
+  { label: "Local testbed (local-permaweb-server)", url: "http://localhost:3018" },
+] as const;
+
 /** What the App is currently rendering: the load screen, a mounted codex
  *  restored from an upload, or a mounted EMPTY codex en route to kickstart
  *  (T4 — "create a brand-new codex"). */
 type LoadedState =
   | { kind: "idle" }
   | { kind: "encrypted"; adapter: MemoryCodexAdapter; backupText: string }
-  | { kind: "new"; adapter: MemoryCodexAdapter };
+  | { kind: "new"; adapter: MemoryCodexAdapter }
+  // Recovery from the permaweb with seed words alone. Carries an EMPTY
+  // adapter on purpose: `importRestoredCodex` refuses to run into a codex
+  // that already holds data, so the restore must own a fresh one.
+  | { kind: "restore"; adapter: MemoryCodexAdapter };
 
 /**
  * The dashboard — the real shipped shell inside a slim playground chrome (title
@@ -604,6 +627,7 @@ function DashboardBody({
                           onSetChainUrl: setChainUrl,
                           pythiaUrl: network.pythiaUrl,
                           onSetPythiaUrl: setPythiaUrl,
+                          presets: { [ARWEAVE_CHAIN_ID]: ARWEAVE_GATEWAY_PRESETS },
                         }
                       : undefined
                   }
@@ -762,6 +786,7 @@ function DashboardBody({
                           onSetChainUrl: setChainUrl,
                           pythiaUrl: network.pythiaUrl,
                           onSetPythiaUrl: setPythiaUrl,
+                          presets: { [ARWEAVE_CHAIN_ID]: ARWEAVE_GATEWAY_PRESETS },
                         }
                       : undefined
                   }
@@ -904,6 +929,10 @@ export function App(): ReactElement {
   // read yet); `NewCodexSession` drives the actual kickstart once mounted
   // under the provider, mirroring `loadEncrypted`'s own "mount empty, then
   // act post-mount" shape.
+  const startPermawebRestore = useCallback(() => {
+    setLoaded({ kind: "restore", adapter: new MemoryCodexAdapter("dev") });
+  }, []);
+
   const startNewCodex = useCallback(() => {
     setLoaded({ kind: "new", adapter: new MemoryCodexAdapter("dev") });
   }, []);
@@ -922,7 +951,25 @@ export function App(): ReactElement {
   }
 
   if (loaded.kind === "idle") {
-    return <LoadCodexScreen onUploadBackup={loadEncrypted} onStartNewCodex={startNewCodex} />;
+    return (
+      <LoadCodexScreen
+        onUploadBackup={loadEncrypted}
+        onStartNewCodex={startNewCodex}
+        onRestoreFromPermaweb={startPermawebRestore}
+      />
+    );
+  }
+
+  if (loaded.kind === "restore") {
+    // Mount EMPTY → restore wizard → importRestoredCodex → dashboard. The
+    // empty mount is the whole point: the restore action refuses to run into
+    // a codex that already holds data, which is why mounting this wizard
+    // inside a loaded codex (its only previous home) could never work.
+    return (
+      <CodexProvider adapter={loaded.adapter} deviceVariant="dev">
+        <PermawebRestoreSession onReset={reset} />
+      </CodexProvider>
+    );
   }
 
   if (loaded.kind === "new") {
@@ -958,6 +1005,77 @@ export function App(): ReactElement {
  * `addArweaveSeed` is not exposed through any `codex-ui`/`codex-ouronet`
  * hook.
  */
+/**
+ * Recovery from the permaweb, with seed words alone.
+ *
+ * Mounted on an EMPTY codex, which is the entire reason this component
+ * exists. `RestoreCodexWizard` previously had exactly one home —
+ * `CodexIdPage`, inside a LOADED codex — while `importRestoredCodex` refuses
+ * to run unless the codex is empty. The wizard was therefore reachable only
+ * from the one state in which it could never succeed, and the landing screen
+ * offered no way in at all: someone who had lost their device had neither
+ * the `.json` (that is what they lost) nor any other route to their keys.
+ *
+ * Owner-reported, 2026-12-07: "i have no option here to restore from
+ * permaweb, only a json load button".
+ */
+function PermawebRestoreSession({ onReset }: { onReset: () => void }): ReactElement {
+  const store = useCodexStore();
+  const actions = store((state) => state.actions);
+  // The hand-off. `importRestoredCodex` persists the codex AND authenticates
+  // the store under the new password, so once it resolves there is a live,
+  // unlocked codex to show. Without this the wizard ended on "Your codex has
+  // been restored" with nowhere to go, and the only remaining control
+  // ("Back") reset to the landing screen — which reads as losing the restore
+  // that had just succeeded (owner report, 2026-12-07).
+  const [restored, setRestored] = useState(false);
+  // The same persisted setting the dashboard reads — a restore must target
+  // whatever gateway the owner configured, including the local testbed.
+  const gatewayUrl = loadNetworkSettings().arweaveGatewayUrl;
+  const pool = useMemo(
+    () => createGatewayPool({ endpoints: [gatewayUrl] }),
+    [gatewayUrl],
+  );
+  const cryptoSeam = useMemo(
+    () => ({ encrypt: encryptStringV2, decrypt: smartDecrypt }),
+    [],
+  );
+
+  if (restored) {
+    return <Dashboard onReset={onReset} />;
+  }
+
+  return (
+    <div className="cxpg-app cxpg-landing">
+      <div className="cxpg-card" style={{ maxWidth: 640 }}>
+        <h1 className="cxpg-title">Restore from the permaweb</h1>
+        <p className="cxpg-subtitle">
+          Type your Master Seed words to find and fetch any codex backups saved
+          under them. Nothing is sent anywhere — the words are used locally to
+          derive the address those backups were posted from.
+        </p>
+        <RestoreCodexWizard
+          pool={pool}
+          openUrl={(id: string, opts: { pool: ReturnType<typeof createGatewayPool> }) =>
+            openArweaveUrl(id, opts)
+          }
+          deriveAddressWorkerFactory={createKeygenWorker}
+          cryptoSeam={cryptoSeam}
+          importRestoredCodex={actions.importRestoredCodex}
+          onRestored={() => setRestored(true)}
+        />
+        <button
+          type="button"
+          className="cxpg-btn cxpg-btn--ghost cxpg-btn--block"
+          onClick={onReset}
+        >
+          Back
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function NewCodexSession({ onReset }: { onReset: () => void }): ReactElement {
   // `kickstart`'s type covers BOTH the v0.2 legacy shape and the v0.3 atomic
   // shape it dispatches on at runtime (per useCodexLifecycle.ts's own doc
@@ -981,7 +1099,11 @@ function NewCodexSession({ onReset }: { onReset: () => void }): ReactElement {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleCreate = useCallback(
-    async ({ password, words }: { password: string; words: string }) => {
+    async ({
+      password,
+      words,
+      restoreLegacyKoalaSeed,
+    }: { password: string; words: string; restoreLegacyKoalaSeed?: boolean }) => {
       setBusy(true);
       setErrorMessage(null);
       setProgressLabel("Kickstarting your codex…");
@@ -998,6 +1120,10 @@ function NewCodexSession({ onReset }: { onReset: () => void }): ReactElement {
           // why that is required for the Prime Arweave seed derivation below.
           codexPrimeSeed: { source: "fresh-dalos", words },
           duoPrime: { mode: "auto-pure-keys" },
+          // "Restore Legacy" — forwarded verbatim. The engine ignores it
+          // unless `words` are a valid koala (BIP39) mnemonic, so a stale or
+          // mistaken `true` can never fabricate a seed.
+          restoreLegacyKoalaSeed,
         };
         await kickstartAndInstallPrimeArweaveSeed(
           args,
@@ -1071,15 +1197,19 @@ function StatusScreen({ children }: { children: ReactNode }): ReactElement {
  * `.json` you exported from your wallet. No demo/fixture shortcuts; you always
  * load a real codex.
  */
-function LoadCodexScreen({
+export function LoadCodexScreen({
   onUploadBackup,
   onStartNewCodex,
+  onRestoreFromPermaweb,
 }: {
   onUploadBackup: (event: ChangeEvent<HTMLInputElement>) => void;
   /** T4 — "create a brand-new codex" entry point, alongside the existing
    *  upload-a-backup path. Optional so any other mount of this screen
    *  (none currently exist) is unaffected if it omits the prop. */
   onStartNewCodex?: () => void;
+  /** Recover a codex from the permaweb using seed words alone. OPTIONAL —
+   *  an unwired host renders no button rather than a dead one. */
+  onRestoreFromPermaweb?: () => void;
 }): ReactElement {
   return (
     <div className="cxpg-app cxpg-landing">
@@ -1111,6 +1241,23 @@ function LoadCodexScreen({
             onChange={onUploadBackup}
           />
         </label>
+
+        {/* THE recovery path. Someone standing here after losing their
+            device has no `.json` — that is what they lost — and creating a
+            new codex abandons their keys. Until this existed, the permaweb
+            backup had no entry point in the one situation it is for: the
+            restore wizard was mounted only INSIDE a loaded codex, while the
+            restore action refuses to run unless the codex is empty. */}
+        {onRestoreFromPermaweb ? (
+          <button
+            type="button"
+            data-testid="landing-restore-permaweb"
+            className="cxpg-btn cxpg-btn--ghost cxpg-btn--block"
+            onClick={onRestoreFromPermaweb}
+          >
+            Restore from the permaweb — using your Master Seed words
+          </button>
+        ) : null}
 
         {onStartNewCodex ? (
           <button

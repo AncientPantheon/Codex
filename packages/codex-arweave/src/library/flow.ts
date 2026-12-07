@@ -872,6 +872,28 @@ export interface BackupCodexToLibraryOptions {
    */
   codexPassword: string;
   /**
+   * OPTIONAL progress for the ENVELOPE PREPARATION phase — the work that
+   * happens before a single byte is posted. Distinct from
+   * {@link UploadParams.onProgress}, which reports upload CHUNKS and knows
+   * nothing about this phase.
+   *
+   * Why it exists: preparation dominates the wall clock. Step 2a decrypts
+   * every secret field under the codex password, and each field is its own
+   * PBKDF2-SHA512/600k derivation (per-field salts rule out sharing one) —
+   * ~105 of them on a real codex, ~194 ms each natively and slower under
+   * browser WebCrypto. Add the ~6.7 s RSA-4096 eligibility re-derivation and
+   * a further ~6.7 s per PIN-protected source, and an unreported backup looks
+   * indistinguishable from a hung one.
+   *
+   * `done`/`total` are field counts during the per-field walks, so a bar can
+   * be determinate. Operations with no internal granularity (the whole-blob
+   * EDEK encryption, each PIN keygen) report `total === 0` to mean "named
+   * step, no percentage" — a caller must render those as an indeterminate
+   * stage rather than computing `done/total`. `stage` never contains a
+   * secret.
+   */
+  onEnvelopeProgress?: (done: number, total: number, stage: string) => void;
+  /**
    * The Prime Arweave seed's raw 1600-bit `"0"`/`"1"` canonical bitstring —
    * the "Master Seed" default wrap source (design.md). NEVER its base10/
    * base49 spelling (see `accountKeyCipher.ts`'s own warning) — this
@@ -885,7 +907,11 @@ export interface BackupCodexToLibraryOptions {
    * all; see this function's own doc comment for the full degrade-path
    * reasoning.
    */
-  primeArweaveSeedBitstring: string;
+  /** OPTIONAL as of 2026-12-06, symmetrically with
+   *  {@link BackupCodexToLibraryOptions.standardApolloBitstring} — the
+   *  "and/or" is a real and/or. At least ONE wrap source is still required;
+   *  see `requireEnvelopeInputs`. */
+  primeArweaveSeedBitstring?: string;
   /**
    * The Codex Identity's Standard half's raw 1024-bit `"0"`/`"1"` canonical
    * bitstring (APOLLO's own S=1024 width) — the "Standard Apollo" default
@@ -897,7 +923,13 @@ export interface BackupCodexToLibraryOptions {
    * `primeArweaveSeedBitstring` is already resolved today — never this
    * function's. REQUIRED for the same reason `primeArweaveSeedBitstring` is.
    */
-  standardApolloBitstring: string;
+  /** OPTIONAL as of 2026-12-06 (owner correction). A codex with no Codex
+   *  Identity — the common case while that concept is still being designed
+   *  — has no Standard Apollo half, and must still be backup-able under the
+   *  Master Seed alone. `CodexIdPage`'s own copy has always said "protected
+   *  under your Master Seed and/or Codex Identity". At least ONE wrap source
+   *  is still required; see `requireEnvelopeInputs`. */
+  standardApolloBitstring?: string;
   /**
    * The injected real V2-cipher seam — used BOTH to decrypt `exportJson`'s
    * secret fields under `codexPassword` (mirrors `keyring/foreignKeys.ts`'s
@@ -1218,6 +1250,7 @@ async function buildSourceWrapTags(args: {
   defaultEdekTag: string;
   pinIdekTag: string;
   pinEdekTag: string;
+  onEnvelopeProgress?: (done: number, total: number, stage: string) => void;
 }): Promise<Tag[]> {
   const {
     bitstring,
@@ -1231,6 +1264,7 @@ async function buildSourceWrapTags(args: {
     defaultEdekTag,
     pinIdekTag,
     pinEdekTag,
+    onEnvelopeProgress,
   } = args;
 
   if (pin !== undefined) {
@@ -1239,6 +1273,13 @@ async function buildSourceWrapTags(args: {
         `backupCodexToLibrary: "pinKeygenWorkerFactory" is required when "${label}" is supplied.`,
       );
     }
+    // A ~13.4 s RSA-4096 derivation with no internal granularity. Reported
+    // as a NAMED stage (`total: 0`) because the option's own contract
+    // promises one for "each PIN keygen" — and without it a PIN'd backup
+    // freezes on the previous stage for the whole derivation, which is
+    // exactly the "indistinguishable from a hung one" failure this callback
+    // exists to prevent. Review finding.
+    onEnvelopeProgress?.(0, 0, `Deriving the ${label} key (RSA-4096)…`);
     const { p, q } = await deriveRsaKeypairAtPin(bitstring, pin, label, pinKeygenWorkerFactory);
     const [idekWrapped, edekWrapped] = await Promise.all([
       wrapDekWithScalar(idek, p, cryptoSeam),
@@ -1385,8 +1426,6 @@ const STANDARD_APOLLO_BIT_LENGTH = 1024;
 function requireEnvelopeInputs(opts: BackupCodexToLibraryOptions): void {
   const required: Array<[string, unknown]> = [
     ["codexPassword", opts.codexPassword],
-    ["primeArweaveSeedBitstring", opts.primeArweaveSeedBitstring],
-    ["standardApolloBitstring", opts.standardApolloBitstring],
     ["cryptoSeam", opts.cryptoSeam],
   ];
   for (const [name, value] of required) {
@@ -1399,10 +1438,77 @@ function requireEnvelopeInputs(opts: BackupCodexToLibraryOptions): void {
     }
   }
 
-  const wrapSources: Array<[string, string, number]> = [
-    ["primeArweaveSeedBitstring", opts.primeArweaveSeedBitstring, MASTER_SEED_BIT_LENGTH],
-    ["standardApolloBitstring", opts.standardApolloBitstring, STANDARD_APOLLO_BIT_LENGTH],
-  ];
+  // AT LEAST ONE wrap source — not both.
+  //
+  // Owner correction, 2026-12-06: this used to require BOTH
+  // `primeArweaveSeedBitstring` AND `standardApolloBitstring`, which made a
+  // backup impossible for any codex without a Codex Identity. That
+  // contradicted the product's own stated contract — `CodexIdPage`'s backup
+  // copy reads "protected under your Master Seed AND/OR Codex Identity" —
+  // and the Codex Identity is an in-progress, optional concept that most
+  // codices simply do not have yet. The design's acceptance criteria
+  // ("restoring via the Master Seed's words alone succeeds", "via the Codex
+  // Identity's Standard half alone succeeds identically") are about either
+  // source being SUFFICIENT to restore, never about both being mandatory to
+  // upload.
+  //
+  // What remains non-negotiable is that at least one source exists: an
+  // envelope wrapped under nothing could never be opened by anyone, which is
+  // the one failure a permanent, un-editable upload must never make.
+  const suppliedSources: Array<[string, string, number]> = [];
+  if (opts.primeArweaveSeedBitstring !== undefined && opts.primeArweaveSeedBitstring !== "") {
+    suppliedSources.push([
+      "primeArweaveSeedBitstring",
+      opts.primeArweaveSeedBitstring,
+      MASTER_SEED_BIT_LENGTH,
+    ]);
+  }
+  if (opts.standardApolloBitstring !== undefined && opts.standardApolloBitstring !== "") {
+    suppliedSources.push([
+      "standardApolloBitstring",
+      opts.standardApolloBitstring,
+      STANDARD_APOLLO_BIT_LENGTH,
+    ]);
+  }
+  if (suppliedSources.length === 0) {
+    throw new Error(
+      "backupCodexToLibrary: at least one wrap source is required " +
+        '("primeArweaveSeedBitstring" and/or "standardApolloBitstring"). An ' +
+        "envelope wrapped under no source at all could never be unwrapped by " +
+        "anyone, and an Arweave upload can never be re-tagged or deleted.",
+    );
+  }
+
+  // A PIN for a source that does not exist is REFUSED, never silently
+  // dropped. Dropping it posts a permanent, un-editable upload wrapped under
+  // that source's DEFAULT pair only — openable by anyone holding the seed
+  // words — while the user believes it is PIN-protected. "Refuse rather than
+  // post" is this function's own stated discipline for every other mismatched
+  // envelope input. Review finding (data-safety + correctness lenses).
+  const pinnedWithoutSource: Array<[string, string]> = [];
+  if (
+    opts.masterSeedPin !== undefined &&
+    (opts.primeArweaveSeedBitstring === undefined || opts.primeArweaveSeedBitstring === "")
+  ) {
+    pinnedWithoutSource.push(["masterSeedPin", "primeArweaveSeedBitstring"]);
+  }
+  if (
+    opts.standardApolloPin !== undefined &&
+    (opts.standardApolloBitstring === undefined || opts.standardApolloBitstring === "")
+  ) {
+    pinnedWithoutSource.push(["standardApolloPin", "standardApolloBitstring"]);
+  }
+  for (const [pinName, sourceName] of pinnedWithoutSource) {
+    throw new Error(
+      `backupCodexToLibrary: "${pinName}" was supplied but "${sourceName}" is ` +
+        `absent, so there is no wrap source to protect with it. Posting anyway ` +
+        `would produce a PERMANENT upload with no PIN protection on that ` +
+        `source while the user believes it is protected — and an Arweave ` +
+        `upload can never be re-tagged or deleted. Refused before any work.`,
+    );
+  }
+
+  const wrapSources = suppliedSources;
   for (const [name, value, width] of wrapSources) {
     if (value.length !== width || !/^[01]+$/.test(value)) {
       throw new Error(
@@ -1487,6 +1593,11 @@ async function verifySourceRestoresOrRefuse(args: {
   pin: string | undefined;
   pinKeygenWorkerFactory: (() => Worker) | undefined;
   cryptoSeam: CryptoSeam;
+  /** OPTIONAL per-field progress for the UNWRAP walk. A restore re-reads
+   *  every secret field in the envelope, so on a real codex this is ~105
+   *  steps — unreported, it is a multi-minute blank screen (owner report,
+   *  2026-12-07: "restoring took a while, we need a progress bar"). */
+  onProgress?: (done: number, total: number, stage: string) => void;
 }): Promise<void> {
   const { tags, opaqueBlob, expectedJson, source, bitstring, pin, pinKeygenWorkerFactory, cryptoSeam } =
     args;
@@ -1679,6 +1790,10 @@ export async function backupCodexToLibrary(
   const plaintextExportJson = await reencryptBackupSecretFields(exportJson, {
     decryptField: async (ciphertext) => cryptoSeam.decrypt(ciphertext, codexPassword),
     encryptField: async (plaintext) => plaintext,
+    // The expensive pass — one PBKDF2 derivation per field. This is the one
+    // the user actually waits on, so it drives the determinate bar.
+    onProgress: (done, total, field) =>
+      opts.onEnvelopeProgress?.(done, total, `Unsealing ${field}`),
   });
 
   // Step 2b: re-encrypt every secret field under the IDEK — the export now
@@ -1687,10 +1802,18 @@ export async function backupCodexToLibrary(
   const idekReencryptedJson = await reencryptBackupSecretFields(plaintextExportJson, {
     decryptField: async (ciphertext) => ciphertext,
     encryptField: (plaintext) => encryptToIvPrefixedBase64(idek, plaintext),
+    // Cheap by comparison (raw AES-GCM, no key derivation) but still
+    // per-field, so it keeps the bar moving instead of letting it freeze at
+    // 100% while this pass runs.
+    onProgress: (done, total, field) =>
+      opts.onEnvelopeProgress?.(done, total, `Resealing ${field}`),
   });
 
   // Step 3: encrypt the WHOLE resulting export, as one opaque blob, under
   // the EDEK — this is what hides the backup's shape/structure/counts.
+  // `total: 0` — a single whole-blob operation with no internal granularity.
+  // Callers render these as a named stage, never as a percentage.
+  opts.onEnvelopeProgress?.(0, 0, "Sealing the backup envelope");
   const opaqueBlob = await encryptToIvPrefixedBase64(edek, idekReencryptedJson);
 
   // Step 4: wrap both DEKs under EACH source's chosen path — its `...-Pin`
@@ -1698,9 +1821,18 @@ export async function backupCodexToLibrary(
   // PIN supplied, else its `...-Default` pair exactly as T3 built it. NEVER
   // both for the same source (mutual exclusivity — see
   // `buildSourceWrapTags`'s own doc comment).
+  // Both sources are optional INDIVIDUALLY; `requireEnvelopeInputs` has
+  // already proven at least one is present. A source that does not exist
+  // contributes no wrap tags at all, rather than a wrap under an empty
+  // bitstring.
+  const hasMasterSeed =
+    primeArweaveSeedBitstring !== undefined && primeArweaveSeedBitstring !== "";
+  const hasStandardApollo =
+    standardApolloBitstring !== undefined && standardApolloBitstring !== "";
   const [masterSeedTags, standardApolloTags] = await Promise.all([
-    buildSourceWrapTags({
-      bitstring: primeArweaveSeedBitstring,
+    hasMasterSeed
+      ? buildSourceWrapTags({
+      bitstring: primeArweaveSeedBitstring as string,
       pin: masterSeedPin,
       label: "masterSeedPin",
       idek,
@@ -1711,9 +1843,15 @@ export async function backupCodexToLibrary(
       defaultEdekTag: TAG_CODEX_BACKUP_EDEK_MASTERSEED_DEFAULT,
       pinIdekTag: TAG_CODEX_BACKUP_IDEK_MASTERSEED_PIN,
       pinEdekTag: TAG_CODEX_BACKUP_EDEK_MASTERSEED_PIN,
-    }),
-    buildSourceWrapTags({
-      bitstring: standardApolloBitstring,
+      onEnvelopeProgress: opts.onEnvelopeProgress,
+        })
+      : Promise.resolve([] as Tag[]),
+    // Skipped entirely when this codex has no Codex Identity — no wrap
+    // tags are emitted for a source that does not exist, rather than
+    // fabricating a wrap under an empty bitstring.
+    hasStandardApollo
+      ? buildSourceWrapTags({
+      bitstring: standardApolloBitstring as string,
       pin: standardApolloPin,
       label: "standardApolloPin",
       idek,
@@ -1724,7 +1862,9 @@ export async function backupCodexToLibrary(
       defaultEdekTag: TAG_CODEX_BACKUP_EDEK_STANDARDAPOLLO_DEFAULT,
       pinIdekTag: TAG_CODEX_BACKUP_IDEK_STANDARDAPOLLO_PIN,
       pinEdekTag: TAG_CODEX_BACKUP_EDEK_STANDARDAPOLLO_PIN,
-    }),
+      onEnvelopeProgress: opts.onEnvelopeProgress,
+        })
+      : Promise.resolve([] as Tag[]),
   ]);
 
   // Step 5: assemble this layer's own tags for the upload — the 4
@@ -1752,13 +1892,22 @@ export async function backupCodexToLibrary(
   // Both sources, never just one: either source alone is supposed to be
   // sufficient to restore, so a silently-broken second source would quietly
   // halve this backup's redundancy.
-  for (const source of ["masterSeed", "standardApollo"] as const) {
+  const verifiedSources = (["masterSeed", "standardApollo"] as const).filter(
+    (source) => (source === "masterSeed" ? hasMasterSeed : hasStandardApollo),
+  );
+  for (const source of verifiedSources) {
+    // The pre-post self-check re-derives a PIN'd source's RSA-4096 keypair a
+    // SECOND time (~13.4 s), on top of the wrap-side derivation above.
+    opts.onEnvelopeProgress?.(0, 0, `Verifying the envelope opens under ${source}…`);
     await verifySourceRestoresOrRefuse({
       tags: appMetadata,
       opaqueBlob,
       expectedJson: plaintextExportJson,
       source,
-      bitstring: source === "masterSeed" ? primeArweaveSeedBitstring : standardApolloBitstring,
+      bitstring:
+        source === "masterSeed"
+          ? (primeArweaveSeedBitstring as string)
+          : (standardApolloBitstring as string),
       pin: source === "masterSeed" ? masterSeedPin : standardApolloPin,
       pinKeygenWorkerFactory,
       cryptoSeam,
@@ -1959,6 +2108,11 @@ export interface RestoreCodexFromBackupEnvelopeOptions {
    *  accepts) the codex's own local password — see this function's own doc
    *  comment for why. */
   cryptoSeam: CryptoSeam;
+  /** OPTIONAL per-field progress for the UNWRAP walk. A restore re-reads
+   *  every secret field in the envelope — ~105 steps on a real codex — so
+   *  unreported it is a multi-minute motionless screen (owner report,
+   *  2026-12-07: "restoring took a while, we need a progress bar"). */
+  onProgress?: (done: number, total: number, stage: string) => void;
 }
 
 /**
@@ -2047,9 +2201,61 @@ export async function restoreCodexFromBackupEnvelope(
   const idekReencryptedJson = await decryptFromIvPrefixedBase64(edek, opaqueBlob);
 
   return reencryptBackupSecretFields(idekReencryptedJson, {
-    decryptField: (ciphertext) => decryptFromIvPrefixedBase64(idek, ciphertext),
+    // LEGACY-ENVELOPE PASS-THROUGH (review finding, data-safety lens).
+    //
+    // `BACKUP_SECRET_FIELD_PATHS` grew from 3 paths to 8 on 2026-12-06. Every
+    // envelope posted BEFORE that only IDEK-encrypted the original three, so
+    // its `kadenaWallets`/`ouronetWallets`/`wordsSecret` fields still hold
+    // codex-password V2 ciphertext. Feeding those to an IDEK AES-GCM decrypt
+    // fails the auth tag, and `reencryptOneField` treats a decrypt failure as
+    // fatal — so widening the walk would have made every already-posted
+    // backup UN-RESTORABLE, discovered by the one person whose device is
+    // gone, against an upload that can never be re-posted.
+    //
+    // A V2 envelope is self-identifying (base64 of JSON carrying `v: 2`),
+    // and an IDEK blob never is, so the two are unambiguous. A field that is
+    // still a V2 envelope was never IDEK-wrapped: pass it through untouched
+    // and let `importRestoredCodex`'s own legacy guard — which already
+    // expects exactly this — handle it downstream.
+    decryptField: async (ciphertext) =>
+      isCodexPasswordEnvelope(ciphertext)
+        ? ciphertext
+        : decryptFromIvPrefixedBase64(idek, ciphertext),
     encryptField: async (plaintext) => plaintext,
+    onProgress: (done, total, field) =>
+      opts.onProgress?.(done, total, `Unwrapping ${field}`),
   });
+}
+
+
+/**
+ * Is `value` a codex-password V2 envelope — i.e. base64 of a JSON object
+ * carrying `v: 2`?
+ *
+ * Deliberately re-implemented here rather than imported as
+ * `isEncryptedV2` from `@stoachain/stoa-core/crypto`: that package is NOT a
+ * declared dependency of `codex-arweave`, and importing it would resolve only
+ * via the repo-root hoist — the exact undeclared-import pattern this
+ * workspace has already been bitten by (see `docs/work/backlog.md`'s
+ * dalos-crypto entry). The predicate is four lines of format detection with
+ * no crypto in it, so a local copy costs nothing and keeps the dependency
+ * graph honest.
+ *
+ * Used for the legacy-envelope pass-through in
+ * {@link restoreCodexFromBackupEnvelope}: an IDEK blob is raw
+ * iv-prefixed base64 and can never parse as `{v: 2}` JSON, so the two shapes
+ * are unambiguous.
+ */
+export function isCodexPasswordEnvelopeForTests(value: string): boolean {
+  return isCodexPasswordEnvelope(value);
+}
+
+function isCodexPasswordEnvelope(value: string): boolean {
+  try {
+    return (JSON.parse(atob(value)) as { v?: unknown }).v === 2;
+  } catch {
+    return false;
+  }
 }
 
 /**

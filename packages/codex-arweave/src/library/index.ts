@@ -77,3 +77,8 @@ export type {
 
 export { checkAccountEncryptedArweaveUploads } from "./checkEncryptionSafety.js";
 export type { CheckAccountEncryptedArweaveUploadsOptions } from "./checkEncryptionSafety.js";
+
+// The permaweb's own record of an owner's codex backups — reused by both
+// `RestoreCodexWizard` and the permaweb upload-history view, so the two can
+// never disagree about what exists on the network.
+export { findCodexBackupUploads, type CodexBackupUploadMatch } from "./findCodexBackupUploads.js";

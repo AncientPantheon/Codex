@@ -59,3 +59,10 @@ export type {
 // dynamic `import()`, which broke a Turbopack build on 1.6.0. See
 // `./lazyDeps.ts` for the full history.
 export { createDefaultArweaveRuntime } from "./lazyDeps.js";
+
+// The permaweb recovery wizard. Exported so a host can mount it OUTSIDE a
+// loaded codex — `importRestoredCodex` refuses to run into a non-empty one,
+// so its previous single home (inside `CodexIdPage`) was the one place it
+// could never succeed.
+export { RestoreCodexWizard } from "./RestoreCodexWizard.js";
+export type { RestoreCodexWizardProps } from "./RestoreCodexWizard.js";

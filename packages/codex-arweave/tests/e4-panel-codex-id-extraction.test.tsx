@@ -172,7 +172,10 @@ function makeAccountFixture(overrides: Partial<IOuroAccount> & { id: string }): 
 
 const ARWEAVE_ADDRESS = "tzXauR_QBlPW3ZRey3xBzaiDqPqLfiqWk1SWmk2BjM4";
 const fixtureJwk = throwawayKeyfile as unknown as ArweaveJwk;
-const fakePool = { pick: () => ARWEAVE_ADDRESS } as unknown as GatewayPool;
+const fakePool = {
+  pick: () => ARWEAVE_ADDRESS,
+  getActiveEndpoint: () => "https://arweave.net",
+} as unknown as GatewayPool;
 
 function makeDeps(overrides: Partial<ArweavePanelDeps> = {}): ArweavePanelDeps {
   return {
@@ -276,7 +279,13 @@ describe("CodexIdPage — standalone, direct mount (no ArweavePanel tab bar invo
     const exportJson = '{"labels":["seed-1"]}';
     const resultId = "aXcDefGhIjKlMnOpQrStUvWxYz0123456789_-ABCDE";
     const getExportJson = vi.fn(async () => exportJson);
-    const backupCodex = vi.fn(async (_json: string) => ({ id: resultId }));
+    const backupCodex = vi.fn(
+      async (
+        _json: string,
+        _pins?: { masterSeedPin?: string; standardApolloPin?: string },
+        _onEnvelopeProgress?: (done: number, total: number, stage: string) => void,
+      ) => ({ id: resultId }),
+    );
     render(
       <CodexIdPage
         deps={makeDeps({
@@ -296,12 +305,16 @@ describe("CodexIdPage — standalone, direct mount (no ArweavePanel tab bar invo
     fireEvent.click(within(modal).getByTestId("codex-backup-start"));
     fireEvent.click(await within(modal).findByTestId("codex-backup-permanence-accept"));
     fireEvent.click(await within(modal).findByTestId("codex-backup-pin-continue"));
-    await waitFor(() =>
-      expect(backupCodex).toHaveBeenCalledWith(exportJson, {
+    await waitFor(() => {
+      // `backupCodex` gained a THIRD argument (the envelope-progress
+      // callback, 2026-12-06). Asserted positionally so this case keeps
+      // testing the PAYLOAD rather than the arity.
+      expect(backupCodex.mock.calls[0]![0]).toBe(exportJson);
+      expect(backupCodex.mock.calls[0]![1]).toEqual({
         masterSeedPin: undefined,
         standardApolloPin: undefined,
-      }),
-    );
+      });
+    });
 
     const result = await within(modal).findByTestId("codex-backup-result");
     expect(result.textContent).toContain(resultId);

@@ -152,7 +152,21 @@ export interface RestoreCodexWizardProps {
   /** Host-injected: builds the final persisted snapshot and loads it as the
    *  live codex. Rejects with the real thrown message (incl. "a codex is
    *  already loaded in this browser") on any failure — never swallowed. */
-  importRestoredCodex: (plaintextExportJson: string, newPassword: string) => Promise<void>;
+  /** Called ONCE the restore has actually landed — the codex is persisted
+   *  and `importRestoredCodex` has authenticated the store under the new
+   *  password. OPTIONAL, but a host that mounts this wizard on an empty
+   *  codex needs it: without a hand-off the wizard ends on "Your codex has
+   *  been restored" with nowhere to go, and the only control left ("Back")
+   *  resets to the landing screen — which reads as losing the restore that
+   *  just succeeded (owner report, 2026-12-07). */
+  onRestored?: () => void;
+  importRestoredCodex: (
+    plaintextExportJson: string,
+    newPassword: string,
+    /** OPTIONAL per-field progress — the re-seal walk is ~105
+     *  PBKDF2-SHA512/600k derivations on a real codex. */
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ) => Promise<void>;
 }
 
 /** The message of an unknown thrown value, without leaking `[object Object]`
@@ -161,14 +175,65 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** The determinate bar + named stage shared by both slow restore phases.
+ *  `total === 0` means a step with no internal granularity — rendered as a
+ *  name, never as `done/0`. */
+function renderProgress(
+  progress: { done: number; total: number; stage: string } | null,
+): React.ReactNode {
+  if (progress === null) return null;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <p data-testid="restore-progress-stage" style={{ fontSize: 12, color: "#888", margin: 0 }}>
+        {progress.stage}
+        {progress.total > 0 ? ` — ${progress.done} of ${progress.total}` : null}
+      </p>
+      {progress.total > 0 ? (
+        <div
+          data-testid="restore-progress-bar"
+          role="progressbar"
+          aria-valuenow={progress.done}
+          aria-valuemin={0}
+          aria-valuemax={progress.total}
+          style={{
+            width: "100%",
+            height: 6,
+            borderRadius: 999,
+            backgroundColor: "#1a1a1a",
+            overflow: "hidden",
+            marginTop: 6,
+          }}
+        >
+          <div
+            style={{
+              width: `${Math.round((progress.done / progress.total) * 100)}%`,
+              height: "100%",
+              backgroundColor: "#ceac5f",
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function RestoreCodexWizard({
   pool,
   openUrl,
   deriveAddressWorkerFactory,
   cryptoSeam,
   importRestoredCodex,
+  onRestored,
 }: RestoreCodexWizardProps): React.ReactElement {
   const [step, setStep] = useState<RestoreWizardStep>("words");
+  /** The most recent progress report from whichever slow phase is running.
+   *  Owner report, 2026-12-07: both "Unlocking your backup…" and "Restoring
+   *  your codex…" were silent while doing ~105 PBKDF2-SHA512/600k
+   *  derivations each — minutes of a motionless screen, indistinguishable
+   *  from a hang. The backup side already reported this; restore did not. */
+  const [progress, setProgress] = useState<
+    { done: number; total: number; stage: string } | null
+  >(null);
   const [wordsInput, setWordsInput] = useState("");
   const [wordsError, setWordsError] = useState<string | null>(null);
   const [matches, setMatches] = useState<CodexBackupUploadMatch[]>([]);
@@ -298,6 +363,7 @@ export function RestoreCodexWizard({
       // hands back the raw bytes, so decode here (the exact inverse of
       // `backupCodexToLibrary`'s own UTF-8 encode before posting).
       const opaqueBlob = blob !== null ? new TextDecoder().decode(blob) : "";
+      setProgress(null);
       const plaintext = await restoreCodexFromBackupEnvelope({
         tags,
         opaqueBlob,
@@ -310,6 +376,7 @@ export function RestoreCodexWizard({
         // (and only read) when `pin` is supplied.
         pinKeygenWorkerFactory: pin !== undefined ? deriveAddressWorkerFactory : undefined,
         cryptoSeam,
+        onProgress: (done, total, stage) => setProgress({ done, total, stage }),
       });
       setPlaintextExportJson(plaintext);
       setStep("unlocked");
@@ -368,7 +435,12 @@ export function RestoreCodexWizard({
 
   async function doImport(): Promise<void> {
     try {
-      await importRestoredCodex(plaintextExportJson ?? "", newPassword);
+      await importRestoredCodex(plaintextExportJson ?? "", newPassword, (done, total, stage) =>
+        setProgress({ done, total, stage }),
+      );
+      // Announced only AFTER the import resolves — a rejected import must
+      // never hand off a codex that was not actually restored.
+      onRestored?.();
       setStep("imported");
     } catch (cause) {
       setImportErrorMessage(messageOf(cause));
@@ -518,9 +590,10 @@ export function RestoreCodexWizard({
             </button>
           </div>
         ) : (
-          <p data-testid="restore-wizard-unlocking" role="status">
-            Unlocking your backup…
-          </p>
+          <div data-testid="restore-wizard-unlocking" role="status">
+            <p>Unlocking your backup…</p>
+            {renderProgress(progress)}
+          </div>
         )
       ) : null}
 
@@ -584,9 +657,10 @@ export function RestoreCodexWizard({
       ) : null}
 
       {step === "importing" ? (
-        <p data-testid="restore-wizard-importing" role="status">
-          Restoring your codex…
-        </p>
+        <div data-testid="restore-wizard-importing" role="status">
+          <p>Restoring your codex…</p>
+          {renderProgress(progress)}
+        </div>
       ) : null}
 
       {step === "imported" ? (

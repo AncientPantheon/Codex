@@ -167,8 +167,17 @@ describe("(2) reencryptBackupSecretFields — every non-secret field is byte-for
 
     expect(outputParsed.version).toBe(inputParsed.version);
     expect(outputParsed.exportedAt).toBe(inputParsed.exportedAt);
-    expect(outputParsed.kadenaWallets).toEqual(inputParsed.kadenaWallets);
-    expect(outputParsed.ouronetWallets).toEqual(inputParsed.ouronetWallets);
+    // `kadenaWallets[].secret` / `ouronetWallets[].secret` are now
+    // DELIBERATELY re-encrypted too (2026-12-06 full-coverage fix), so these
+    // arrays are no longer byte-equal. What must still hold is that only the
+    // SECRET leaves moved — every non-secret field on the same entries is
+    // untouched, which is what this case is actually about.
+    const stripSecrets = (entries: unknown): unknown =>
+      (entries as Array<Record<string, unknown>>).map(
+        ({ secret: _s, backup: _b, wordsSecret: _w, ...rest }) => rest,
+      );
+    expect(stripSecrets(outputParsed.kadenaWallets)).toEqual(stripSecrets(inputParsed.kadenaWallets));
+    expect(stripSecrets(outputParsed.ouronetWallets)).toEqual(stripSecrets(inputParsed.ouronetWallets));
     expect(outputParsed.addressBook).toEqual(inputParsed.addressBook);
     expect(outputParsed.uiSettings).toEqual(inputParsed.uiSettings);
 
@@ -231,14 +240,18 @@ describe("(3) reencryptBackupSecretFields — the output re-parses through deser
 // ─── (4) CALLBACKS CALLED EXACTLY ONCE PER PRESENT FIELD ───────────────────
 
 describe("(4) reencryptBackupSecretFields — decryptField/encryptField run exactly once per secret field present", () => {
-  it("calls each callback exactly 6 times for 2 arweaveSeeds + 2 foreignKeys + 2 pureKeypairs", async () => {
+  it("calls each callback exactly 8 times — 2 arweaveSeeds + 2 foreignKeys + 2 pureKeypairs + the 2 wallet secrets", async () => {
     const exportJson = serializeCodex(fullMultiKeyringCodex());
     const { decryptField, encryptField } = makeStubOpts();
 
     await reencryptBackupSecretFields(exportJson, { decryptField, encryptField });
 
-    expect(decryptField).toHaveBeenCalledTimes(6);
-    expect(encryptField).toHaveBeenCalledTimes(6);
+    // 8, not 6: `kadenaWallets[].secret` and `ouronetWallets[].secret` are
+    // covered as of the 2026-12-06 full-coverage fix. Before it, 99 of a real
+    // codex's 105 encrypted fields rode into the backup still sealed under
+    // the uploading codex's password.
+    expect(decryptField).toHaveBeenCalledTimes(8);
+    expect(encryptField).toHaveBeenCalledTimes(8);
 
     const decryptedArgs = decryptField.mock.calls.map((c) => c[0]);
     expect(decryptedArgs).toContain(arweaveSeedA.secret);
@@ -270,13 +283,23 @@ describe("(5) reencryptBackupSecretFields — an omitted keyring is handled with
     const outputParsed = JSON.parse(outputJson) as Record<string, unknown>;
 
     expect(outputParsed).not.toHaveProperty("pureKeypairs");
-    // Only the 2 arweaveSeeds + 2 foreignKeys fields were transformed.
-    expect(decryptField).toHaveBeenCalledTimes(4);
-    expect(encryptField).toHaveBeenCalledTimes(4);
+    // 2 arweaveSeeds + 2 foreignKeys + the 2 wallet secrets the fixture
+    // always carries. `pureKeypairs` contributes nothing — that is the point.
+    expect(decryptField).toHaveBeenCalledTimes(6);
+    expect(encryptField).toHaveBeenCalledTimes(6);
   });
 
   it("handles a codex with NONE of the three keyrings at all without throwing", async () => {
-    const codex = fullMultiKeyringCodex({ pureKeypairs: [], arweaveSeeds: undefined, foreignKeys: undefined });
+    // Wallets emptied too: with full coverage they are secret-bearing
+    // slices like any other, so leaving them populated would no longer test
+    // "a codex with nothing to transform".
+    const codex = fullMultiKeyringCodex({
+      pureKeypairs: [],
+      arweaveSeeds: undefined,
+      foreignKeys: undefined,
+      kadenaWallets: [],
+      ouronetWallets: [],
+    });
     const exportJson = serializeCodex(codex);
     const { decryptField, encryptField } = makeStubOpts();
 
@@ -361,11 +384,36 @@ describe("(6) reencryptBackupSecretFields — REAL AES-GCM round-trip, not faked
       createdAt: "2025-02-02T00:00:00.000Z",
     };
 
+    // The wallet slices are covered too as of the 2026-12-06 full-coverage
+    // fix, so they must carry REAL ciphertext here — the default fixture's
+    // `"ENC::…"` placeholders would (correctly) fail the decrypt now. Sealing
+    // them for real also makes this case prove the NEW coverage round-trips,
+    // not just the original three paths.
+    const originalWalletPlaintext = "kadena-seed-bitstring-material";
+    const originalAccountPlaintext = "ouronet-account-secret-material";
+    const originalAccountBackupPlaintext = "ouronet-account-backup-material";
+
     const codex = fullMultiKeyringCodex({
       arweaveSeeds: [realArweaveSeed],
       foreignKeys: [realForeignKey],
       pureKeypairs: [realPureKeypair],
-    });
+      kadenaWallets: [
+        {
+          id: "real-kw",
+          name: "Koala seed",
+          secret: await aesGcmEncrypt(oldKey, originalWalletPlaintext),
+          seedType: "koala",
+        },
+      ],
+      ouronetWallets: [
+        {
+          id: "real-oa",
+          address: "ouro:ABC",
+          secret: await aesGcmEncrypt(oldKey, originalAccountPlaintext),
+          backup: await aesGcmEncrypt(oldKey, originalAccountBackupPlaintext),
+        },
+      ],
+    } as Partial<PlaintextCodex>);
     const exportJson = serializeCodex(codex);
 
     const outputJson = await reencryptBackupSecretFields(exportJson, {
@@ -389,5 +437,333 @@ describe("(6) reencryptBackupSecretFields — REAL AES-GCM round-trip, not faked
       originalPrivateKeyPlaintext,
     );
     await expect(aesGcmDecrypt(oldKey, output.arweaveSeeds[0].secret)).rejects.toThrow();
+
+    // The newly-covered wallet slices round-trip under real crypto too — the
+    // whole point of the full-coverage fix is that a restore under a new key
+    // can read THESE, not just the original three paths.
+    const walletOut = output as unknown as {
+      kadenaWallets: Array<{ secret: string }>;
+      ouronetWallets: Array<{ secret: string; backup: string }>;
+    };
+    await expect(aesGcmDecrypt(newKey, walletOut.kadenaWallets[0].secret)).resolves.toBe(
+      originalWalletPlaintext,
+    );
+    await expect(aesGcmDecrypt(newKey, walletOut.ouronetWallets[0].secret)).resolves.toBe(
+      originalAccountPlaintext,
+    );
+    await expect(aesGcmDecrypt(newKey, walletOut.ouronetWallets[0].backup)).resolves.toBe(
+      originalAccountBackupPlaintext,
+    );
+    await expect(aesGcmDecrypt(oldKey, walletOut.ouronetWallets[0].secret)).rejects.toThrow();
+  });
+});
+
+// ─── (7) A FAILING decryptField NAMES THE FIELD IT FAILED ON ───────────────
+
+/**
+ * Owner-reported bug: a real codex backup died with nothing but
+ * `AES-GCM auth-tag failure` — the bare crypto-primitive message, with no
+ * indication of WHICH of the (potentially dozens of) secret fields could not
+ * be decrypted, and therefore no way to act on it.
+ *
+ * Confirmed root cause of that failure: one secret field in that codex is a
+ * well-formed ciphertext sealed under a DIFFERENT password than the codex's
+ * current one — the `skip-not-drop` straggler `rekeyCodex` deliberately
+ * leaves behind (and records in its own `skipped[]`) when a password change
+ * cannot decrypt a field. `store.ts`'s own `changeCodexPassword` comment
+ * already predicts this exact downstream symptom.
+ *
+ * The defect THIS function owns is not the straggler — it is that the
+ * failure arrives unattributable: `decryptField` receives only a bare
+ * ciphertext string, and the three keyring walks run under `Promise.all`, so
+ * even the code cannot say which entry rejected. This case pins the fix: the
+ * walker, which is the one place that knows a field's identity, must attach
+ * it to the error — while preserving the original error as `cause` so a
+ * caller that wants the typed crypto error (e.g. `WrongPasswordError`) can
+ * still reach it.
+ */
+/** Awaits a promise that MUST reject, returning its typed Error. Fails loudly
+ *  if it resolves instead — so these cases can never silently pass by
+ *  asserting against a resolved value. */
+async function rejectionOf(p: Promise<unknown>): Promise<Error> {
+  try {
+    await p;
+  } catch (e) {
+    return e as Error;
+  }
+  throw new Error("expected the promise to reject, but it resolved");
+}
+
+describe("(7) reencryptBackupSecretFields — a failing decryptField names the field it failed on", () => {
+  it("identifies the slice, entry id, and field name when an arweaveSeeds[].secret cannot be decrypted", async () => {
+    const exportJson = serializeCodex(fullMultiKeyringCodex());
+    const original = new Error("AES-GCM auth-tag failure");
+    const decryptField = vi.fn(async (ciphertext: string) => {
+      if (ciphertext === arweaveSeedB.secret) throw original;
+      return `PLAIN(${ciphertext})`;
+    });
+
+    const thrown = await rejectionOf(
+      reencryptBackupSecretFields(exportJson, {
+        decryptField,
+        encryptField: async (p) => `ENC2(${p})`,
+      }),
+    );
+
+    // The identity a user (or a developer reading a bug report) actually
+    // needs: which keyring, which entry, which field.
+    expect(thrown.message).toContain("arweaveSeeds");
+    expect(thrown.message).toContain(arweaveSeedB.id);
+    expect(thrown.message).toContain("secret");
+    // The original crypto message is still carried, not swallowed.
+    expect(thrown.message).toContain("AES-GCM auth-tag failure");
+    // ...and the original error object itself remains reachable, so a caller
+    // can still do `instanceof WrongPasswordError` on the cause.
+    expect((thrown as Error & { cause?: unknown }).cause).toBe(original);
+  });
+
+  it("names a failing foreignKeys.keys[].encryptedKeyfile the same way", async () => {
+    const exportJson = serializeCodex(fullMultiKeyringCodex());
+    const decryptField = vi.fn(async (ciphertext: string) => {
+      if (ciphertext === foreignKeyA.encryptedKeyfile) {
+        throw new Error("AES-GCM auth-tag failure");
+      }
+      return `PLAIN(${ciphertext})`;
+    });
+
+    const thrown = await rejectionOf(
+      reencryptBackupSecretFields(exportJson, {
+        decryptField,
+        encryptField: async (p) => `ENC2(${p})`,
+      }),
+    );
+
+    expect(thrown.message).toContain("foreignKeys");
+    expect(thrown.message).toContain(foreignKeyA.id);
+    expect(thrown.message).toContain("encryptedKeyfile");
+  });
+
+  it("names a failing pureKeypairs[].encryptedPrivateKey the same way", async () => {
+    const exportJson = serializeCodex(fullMultiKeyringCodex());
+    const decryptField = vi.fn(async (ciphertext: string) => {
+      if (ciphertext === pureKeypairA.encryptedPrivateKey) {
+        throw new Error("AES-GCM auth-tag failure");
+      }
+      return `PLAIN(${ciphertext})`;
+    });
+
+    const thrown = await rejectionOf(
+      reencryptBackupSecretFields(exportJson, {
+        decryptField,
+        encryptField: async (p) => `ENC2(${p})`,
+      }),
+    );
+
+    expect(thrown.message).toContain("pureKeypairs");
+    expect(thrown.message).toContain(pureKeypairA.id);
+    expect(thrown.message).toContain("encryptedPrivateKey");
+  });
+
+  it("leaves a SUCCESSFUL run's behaviour completely unchanged — no wrapping, no extra calls", async () => {
+    const exportJson = serializeCodex(fullMultiKeyringCodex());
+    const { decryptField, encryptField } = makeStubOpts();
+
+    await expect(
+      reencryptBackupSecretFields(exportJson, { decryptField, encryptField }),
+    ).resolves.toBeTypeOf("string");
+    expect(decryptField).toHaveBeenCalledTimes(8);
+    expect(encryptField).toHaveBeenCalledTimes(8);
+  });
+});
+
+// ─── (8) FULL COVERAGE — every codex-password ciphertext, not just §6's three ──
+//
+// Owner-reported, 2026-12-06. A scan of the owner's real export found 105 V2
+// envelopes across EIGHT paths; the implementation re-encrypted only THREE of
+// them (6 of 105 fields). The other 99 rode into the backup still sealed under
+// the codex password the user had at upload time — so a restore under a NEW
+// password leaves them unreadable, and a later `rekeyCodex` SKIPS them (it
+// skips what it cannot decrypt), silently manufacturing the mixed-password
+// straggler state that produces `AES-GCM auth-tag failure` much later.
+//
+// codex-core cannot import the consumer's wallet types (`StoaChainSeed`/
+// `OuroAccount` are generic `unknown` here by design), so these entries are
+// walked STRUCTURALLY by field name. That is why the coverage test in
+// `backup-reencryption-coverage.test.ts` exists: it detects envelopes rather
+// than trusting this list.
+
+describe("(8) reencryptBackupSecretFields — covers EVERY codex-password ciphertext field", () => {
+  function fullSecretCodex(): PlaintextCodex {
+    return fullMultiKeyringCodex({
+      kadenaWallets: [
+        {
+          id: "kw-1",
+          name: "Koala seed",
+          secret: "ENC::kadena-secret",
+          wordsSecret: "ENC::kadena-words",
+          seedType: "koala",
+        },
+      ],
+      ouronetWallets: [
+        {
+          id: "oa-1",
+          address: "ouro:ABC",
+          secret: "ENC::ouro-secret",
+          backup: "ENC::ouro-backup",
+        },
+      ],
+      arweaveSeeds: [{ ...arweaveSeedA, wordsSecret: "ENC::arweave-words" }],
+    } as Partial<PlaintextCodex>);
+  }
+
+  it("re-encrypts kadenaWallets[].secret and [].wordsSecret", async () => {
+    const { decryptField, encryptField } = makeStubOpts();
+    const out = JSON.parse(
+      await reencryptBackupSecretFields(serializeCodex(fullSecretCodex()), {
+        decryptField,
+        encryptField,
+      }),
+    ) as { kadenaWallets: Array<{ secret: string; wordsSecret: string }> };
+
+    expect(out.kadenaWallets[0].secret).toBe(expectedTransform("ENC::kadena-secret"));
+    expect(out.kadenaWallets[0].wordsSecret).toBe(expectedTransform("ENC::kadena-words"));
+  });
+
+  it("re-encrypts ouronetWallets[].secret and [].backup", async () => {
+    const { decryptField, encryptField } = makeStubOpts();
+    const out = JSON.parse(
+      await reencryptBackupSecretFields(serializeCodex(fullSecretCodex()), {
+        decryptField,
+        encryptField,
+      }),
+    ) as { ouronetWallets: Array<{ secret: string; backup: string }> };
+
+    expect(out.ouronetWallets[0].secret).toBe(expectedTransform("ENC::ouro-secret"));
+    expect(out.ouronetWallets[0].backup).toBe(expectedTransform("ENC::ouro-backup"));
+  });
+
+  it("re-encrypts arweaveSeeds[].wordsSecret alongside its .secret", async () => {
+    const { decryptField, encryptField } = makeStubOpts();
+    const out = JSON.parse(
+      await reencryptBackupSecretFields(serializeCodex(fullSecretCodex()), {
+        decryptField,
+        encryptField,
+      }),
+    ) as { arweaveSeeds: Array<{ secret: string; wordsSecret: string }> };
+
+    expect(out.arweaveSeeds[0].secret).toBe(expectedTransform(arweaveSeedA.secret));
+    expect(out.arweaveSeeds[0].wordsSecret).toBe(expectedTransform("ENC::arweave-words"));
+  });
+
+  it("leaves non-secret neighbours on those same entries untouched", async () => {
+    // The structural walk addresses fields by NAME on an opaque entry, so the
+    // risk it introduces is clobbering a sibling. Pin that it does not.
+    const { decryptField, encryptField } = makeStubOpts();
+    const out = JSON.parse(
+      await reencryptBackupSecretFields(serializeCodex(fullSecretCodex()), {
+        decryptField,
+        encryptField,
+      }),
+    ) as {
+      kadenaWallets: Array<{ id: string; name: string; seedType: string }>;
+      ouronetWallets: Array<{ id: string; address: string }>;
+    };
+
+    expect(out.kadenaWallets[0].id).toBe("kw-1");
+    expect(out.kadenaWallets[0].name).toBe("Koala seed");
+    expect(out.kadenaWallets[0].seedType).toBe("koala");
+    expect(out.ouronetWallets[0].id).toBe("oa-1");
+    expect(out.ouronetWallets[0].address).toBe("ouro:ABC");
+  });
+
+  it("does not invent fields that were absent — an entry with no wordsSecret stays without one", async () => {
+    const { decryptField, encryptField } = makeStubOpts();
+    const out = JSON.parse(
+      await reencryptBackupSecretFields(serializeCodex(fullMultiKeyringCodex()), {
+        decryptField,
+        encryptField,
+      }),
+    ) as { kadenaWallets: Array<Record<string, unknown>> };
+
+    expect("wordsSecret" in out.kadenaWallets[0]).toBe(false);
+  });
+});
+
+// ─── (9) PROGRESS REPORTING ────────────────────────────────────────────────
+//
+// With full coverage the walk becomes ~105 PBKDF2-SHA512/600k derivations on
+// a real codex (~194 ms each natively; each field carries its own salt, so a
+// derivation cannot be shared). That is minutes of apparent hang with no
+// feedback, which is why progress is part of THIS task and not a later polish
+// pass.
+
+describe("(9) reencryptBackupSecretFields — per-field progress", () => {
+  it("reports a total that matches the number of fields actually transformed", async () => {
+    const { decryptField, encryptField } = makeStubOpts();
+    const seen: Array<{ done: number; total: number }> = [];
+
+    await reencryptBackupSecretFields(serializeCodex(fullMultiKeyringCodex()), {
+      decryptField,
+      encryptField,
+      onProgress: (done, total) => seen.push({ done, total }),
+    });
+
+    expect(seen.length).toBe(encryptField.mock.calls.length);
+    expect(seen.every((s) => s.total === seen.length)).toBe(true);
+  });
+
+  it("counts 1..total exactly once each, so a bar never stalls or overshoots", async () => {
+    const { decryptField, encryptField } = makeStubOpts();
+    const done: number[] = [];
+
+    await reencryptBackupSecretFields(serializeCodex(fullMultiKeyringCodex()), {
+      decryptField,
+      encryptField,
+      onProgress: (d) => done.push(d),
+    });
+
+    // Pinned to the KNOWN field count first. Building the expected array from
+    // `done.length` (as this did) made it self-referential: zero emissions
+    // compared [] to [] and passed, so the one assertion that would catch
+    // "progress stopped being reported" could not (review finding).
+    expect(done).toHaveLength(8);
+    expect([...done].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 8 }, (_, i) => i + 1),
+    );
+  });
+
+  it("names the field being worked on, so the UI can say more than a percentage", async () => {
+    const { decryptField, encryptField } = makeStubOpts();
+    const stages: string[] = [];
+
+    await reencryptBackupSecretFields(serializeCodex(fullMultiKeyringCodex()), {
+      decryptField,
+      encryptField,
+      onProgress: (_d, _t, stage) => stages.push(stage),
+    });
+
+    expect(stages.some((s) => s.includes("arweaveSeeds"))).toBe(true);
+    expect(stages.some((s) => s.includes("foreignKeys"))).toBe(true);
+    expect(stages.some((s) => s.includes("pureKeypairs"))).toBe(true);
+    // Never leaks a secret into a progress label (contract §2's rule).
+    expect(stages.every((s) => !s.includes("ENC::"))).toBe(true);
+  });
+
+  it("is entirely optional — the output is IDENTICAL with and without onProgress", async () => {
+    // Previously this only asserted `JSON.parse(output)` was truthy, which
+    // any non-empty JSON satisfies — the stated claim ("changes nothing")
+    // was never exercised because nothing was run WITH a callback to compare
+    // against (review finding).
+    const exportJson = serializeCodex(fullMultiKeyringCodex());
+    const a = makeStubOpts();
+    const withCallback = await reencryptBackupSecretFields(exportJson, {
+      ...a,
+      onProgress: () => {},
+    });
+    const b = makeStubOpts();
+    const withoutCallback = await reencryptBackupSecretFields(exportJson, b);
+
+    expect(withoutCallback).toBe(withCallback);
+    expect(b.encryptField.mock.calls.length).toBe(a.encryptField.mock.calls.length);
   });
 });

@@ -46,18 +46,44 @@ import type { ArweaveJwk } from "@ancientpantheon/arweave-core";
 import { ARWEAVE_CHAIN_ID } from "@ancientpantheon/codex-arweave/address-book";
 import type { KeygenWorkerMsg } from "@ancientpantheon/codex-arweave/keygen";
 import type { ICodexIdentity, IOuroAccount } from "@ancientpantheon/codex-ouronet/types";
+import { isCollecting, captureSigned, abandonBatch } from "@ancientpantheon/codex-ouronet/zbom";
 
-const { backupCodexToLibraryMock, isCodexIdentityRegisteredOnChainMock, listArweaveUploadsOnChainMock } = vi.hoisted(() => {
+const {
+  backupCodexToLibraryMock,
+  isCodexIdentityRegisteredOnChainMock,
+  listArweaveUploadsOnChainMock,
+  preflightSignedMock,
+} = vi.hoisted(() => {
   return {
     backupCodexToLibraryMock: vi.fn(),
     // `codex-identity-onchain-tracking` T4: `createRecordArweaveUpload`'s own
     // module-level import — mocked so its "not registered yet" no-op (and
     // its happy path) are driven directly, with ZERO real `pactRead` call.
     isCodexIdentityRegisteredOnChainMock: vi.fn(async () => true),
+    // `docs/work/zbom-verify-without-sending/` T4: `createRecordArweaveUpload`'s
+    // own `verifyOnly` path calls the REAL `preflightSigned` import — mocked
+    // at the module level (same convention as the two mocks above) so the
+    // verify tests below never make a real network call.
+    preflightSignedMock: vi.fn(async () => ({
+      ok: true,
+      gas: 777,
+      data: null,
+      error: null,
+      warnings: [] as string[],
+      requestKey: "preflight-req-key",
+      realPreflight: true,
+    })),
     // `codex-identity-onchain-tracking` T5 (review-fix: `getArweaveUploadHistory`
     // had zero coverage) — `buildRealPanelDeps().getArweaveUploadHistory`'s own
     // module-level import, mocked with ZERO real `pactRead` call.
-    listArweaveUploadsOnChainMock: vi.fn(async () => []),
+    // The element type is stated explicitly: a bare `async () => []` infers
+    // `Promise<never[]>`, which makes every `mockResolvedValue([{ ... }])`
+    // below a type error (`not assignable to type 'never'`).
+    listArweaveUploadsOnChainMock: vi.fn(
+      async (): Promise<
+        Array<{ codexId: string; arweaveTxId: string; uploadTime: string; uploadedBytes: number }>
+      > => [],
+    ),
   };
 });
 
@@ -85,6 +111,7 @@ vi.mock("@ancientpantheon/codex-ouronet/zbom", async (importOriginal) => {
     ...actual,
     isCodexIdentityRegisteredOnChain: isCodexIdentityRegisteredOnChainMock,
     listArweaveUploadsOnChain: listArweaveUploadsOnChainMock,
+    preflightSigned: preflightSignedMock,
   };
 });
 
@@ -178,11 +205,15 @@ async function makeEntry(address: string = OWNER_ADDRESS): Promise<ForeignKeyEnt
  *  address" (an Arweave seed is nothing but a 1600-bit bitstring; it gets an
  *  address only once a key is actually derived from it, same provenance
  *  `ArweaveSeedsArea.tsx`'s own `indicesOfSeed` already keys on). */
-function primeSeedIndexZeroEntry(address: string): ForeignKeyEntry {
+async function primeSeedIndexZeroEntry(address: string): Promise<ForeignKeyEntry> {
   return {
     id: "generated-key-id",
     chainId: ARWEAVE_CHAIN_ID,
-    encryptedKeyfile: "irrelevant-ciphertext",
+    // REAL ciphertext: as of the 2026-12-07 ruling a codex backup is signed
+    // by the PRIME SEED'S #0 key, so this entry is now the one decrypted.
+    // It used to be inert because the backup signed with whatever account
+    // was configured — the bug that produced unrecoverable uploads.
+    encryptedKeyfile: await encryptStringV2(JSON.stringify(FAKE_JWK), TEST_PASSWORD),
     seedId: "seed-prime",
     index: 0,
     address,
@@ -221,7 +252,7 @@ describe("buildRealPanelDeps — checkArweaveRestoreEligibility", () => {
   it("resolves true when the re-derived address matches the Prime Arweave seed's stored #0 address", async () => {
     const deps = buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
-      foreignKeys: [primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       primeOuronetAccountId: "ouro-prime",
       primeOuronetAccount: FAKE_PRIME_ACCOUNT,
       revealAccountSecret: async (id) => (id === "ouro-prime" ? OURONET_BITSTRING : null),
@@ -235,7 +266,7 @@ describe("buildRealPanelDeps — checkArweaveRestoreEligibility", () => {
   it("resolves false when the re-derived address does NOT match the stored address (unrelated-words seed)", async () => {
     const deps = buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
-      foreignKeys: [primeSeedIndexZeroEntry(WRONG_STORED_ADDRESS)],
+      foreignKeys: [await primeSeedIndexZeroEntry(WRONG_STORED_ADDRESS)],
       primeOuronetAccountId: "ouro-prime",
       primeOuronetAccount: FAKE_PRIME_ACCOUNT,
       revealAccountSecret: async (id) => (id === "ouro-prime" ? WRONG_BITSTRING : null),
@@ -249,7 +280,7 @@ describe("buildRealPanelDeps — checkArweaveRestoreEligibility", () => {
   it("resolves false (never throws) when there is no Prime Ouronet account id", async () => {
     const deps = buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
-      foreignKeys: [primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       primeArweaveSeedId: "seed-prime",
       revealAccountSecret: async () => OURONET_BITSTRING,
       workerFactory: () => makeFakeWorker(DERIVED_ADDRESS),
@@ -292,7 +323,7 @@ describe("buildRealPanelDeps().backupCodex — eligibility-gated envelope inputs
     const deps = buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
       address: OWNER_ADDRESS,
-      foreignKeys: [entry, primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [entry, await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       getPassword: () => TEST_PASSWORD,
       getExportJson: async () => '{"codex":"export"}',
       primeOuronetAccountId: "ouro-prime",
@@ -374,7 +405,7 @@ describe("buildRealPanelDeps().backupCodex — eligibility-gated envelope inputs
     const deps = buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
       address: OWNER_ADDRESS,
-      foreignKeys: [entry, primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [entry, await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       getPassword: () => TEST_PASSWORD,
       getExportJson: async () => '{"codex":"export"}',
       primeOuronetAccountId: "ouro-prime",
@@ -398,7 +429,7 @@ describe("buildRealPanelDeps().backupCodex — eligibility-gated envelope inputs
     const deps = buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
       address: OWNER_ADDRESS,
-      foreignKeys: [entry, primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [entry, await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       getPassword: () => TEST_PASSWORD,
       getExportJson: async () => '{"codex":"export"}',
       primeOuronetAccountId: "ouro-prime",
@@ -421,7 +452,7 @@ describe("buildArweaveWiring (real mode) — threads the Prime identity + reveal
     const { panelDeps } = buildArweaveWiring({
       mode: ARWEAVE_WIRING_MODE_REAL,
       gatewayUrl: "https://arweave.example.invalid",
-      foreignKeys: [primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       ouronetAccounts: [{ id: "ouro-prime", label: "CodexPrime", account: FAKE_PRIME_ACCOUNT, isDefault: true }],
       arweaveSeeds: [{ id: "seed-prime", label: "Prime Arweave Seed", bits: "", isPrime: true }],
       revealAccountSecret: async (id) => (id === "ouro-prime" ? OURONET_BITSTRING : null),
@@ -556,6 +587,10 @@ describe("createRecordArweaveUpload — the self-service C_RecordArweaveUpload s
   beforeEach(() => {
     isCodexIdentityRegisteredOnChainMock.mockReset();
     isCodexIdentityRegisteredOnChainMock.mockResolvedValue(true);
+    preflightSignedMock.mockClear();
+    // A verify that threw in an earlier test (or a leftover open batch from
+    // a prior file) must never bleed into this describe block's own tests.
+    abandonBatch();
   });
 
   it("no-ops (never calls execute, never even checks on-chain registration) when the codex has no identity at all", async () => {
@@ -658,6 +693,157 @@ describe("createRecordArweaveUpload — the self-service C_RecordArweaveUpload s
         creationTime: Math.floor(Date.now() / 1000),
       }),
     ).not.toThrow();
+  });
+
+  // `docs/work/zbom-verify-without-sending/` T4: the headless `verifyOnly`
+  // path. `execute` here plays the same role resolverProvider.ts's real
+  // batch-aware `pactClient.submit` wrap does for a real strategy — this is
+  // the "minimal fake this call path needs" (no `CodexSigningStrategy`/real
+  // Pact client is constructed in this file's own tests at all), mirroring
+  // `resolver-provider-verify-batch.test.ts`'s own convention one layer up.
+  it("resolves a PreflightOutcome (not void) when called with verifyOnly: true, and never reaches a real broadcast", async () => {
+    const submitMock = vi.fn(async () => ({ requestKey: "real-broadcast-key" }));
+    const execute = vi.fn(async (_args: unknown) => {
+      const fakeSigned = { hash: "fake-verify-hash", cmd: "(+ 1 1)", sigs: [{ sig: "deadbeef" }] };
+      if (isCollecting()) {
+        // Mirrors resolverProvider.ts's own batch-aware `submit`: capture
+        // instead of broadcasting while a verify's batch is open.
+        return { requestKey: captureSigned(fakeSigned as never), raw: {} };
+      }
+      return { requestKey: (await submitMock()).requestKey, raw: {} };
+    });
+    const recordArweaveUpload = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute,
+    });
+
+    const outcome = await recordArweaveUpload({
+      arweaveTxId: "verify-tx-id",
+      uploadedBytes: 2048,
+      verifyOnly: true,
+    });
+
+    // The real broadcast path was never reached — only the capture path ran.
+    expect(submitMock).not.toHaveBeenCalled();
+    expect(preflightSignedMock).toHaveBeenCalledTimes(1);
+    expect(outcome).toEqual({
+      ok: true,
+      gas: 777,
+      data: null,
+      error: null,
+      warnings: [],
+      requestKey: "preflight-req-key",
+      realPreflight: true,
+    });
+    // The batch is closed, not left open, once the verify resolves.
+    expect(isCollecting()).toBe(false);
+  });
+
+  it("leaves no open batch after a verify that throws mid-execute (isCollecting() is false afterward) — a later real call is never silently captured instead of sent", async () => {
+    const execute = vi.fn(async () => {
+      throw new Error("simulated mid-build failure");
+    });
+    const recordArweaveUpload = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute,
+    });
+
+    await expect(
+      recordArweaveUpload({ arweaveTxId: "verify-tx-id-2", uploadedBytes: 1, verifyOnly: true }),
+    ).rejects.toThrow("simulated mid-build failure");
+
+    expect(isCollecting()).toBe(false);
+  });
+
+  // Review finding (zbom-verify-without-sending, security+correctness+
+  // conventions lenses, merged): `signedBatch.ts`'s module-singleton batch
+  // has no owner, so a SECOND, concurrent `verifyOnly` call whose own
+  // `openBatch()` throws (because a first call's batch is still open) must
+  // never abandon the first call's legitimately open batch.
+  //
+  // HONEST SCOPE NOTE (round 2 review — tests lens): in THIS file,
+  // `createRecordArweaveUpload` calls `openBatch()` BEFORE its own `try`
+  // block, so when `openBatch()` throws (caller B's exact scenario below),
+  // the function throws immediately and `finally`/`abandonBatch()` is never
+  // reached at all — this test proves two concurrent `createRecordArweaveUpload`
+  // calls behave correctly today, but it does NOT regression-guard the
+  // `openedBatch` flag itself (it would pass even without that flag, as
+  // long as `openBatch()` stays outside `try`). The flag's real regression
+  // coverage — for the actual historical bug, where `openBatch()` sits
+  // INSIDE the `try` — lives in
+  // `packages/codex-ouronet/tests/zbom-register-stoic-tag-verify.test.tsx`'s
+  // "a failed openBatch()..." test, against `RegisterStoicTagModal.tsx`.
+  it("a losing concurrent verify-only call's failed openBatch() must not abandon a different, still-open batch (two uploads' own non-blocking verify-only calls racing)", async () => {
+    let releaseA: () => void;
+    const aGate = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+
+    // Caller A: opens its batch, then stalls inside execute() — mirrors a
+    // real signing path that is mid-flight (network/gas calibration) when
+    // another caller's own verify-only attempt races in.
+    const executeA = vi.fn(async () => {
+      await aGate;
+      const fakeSigned = { hash: "race-a-hash", cmd: "(+ 1 1)", sigs: [{ sig: "deadbeef" }] };
+      if (isCollecting()) return { requestKey: captureSigned(fakeSigned as never), raw: {} };
+      throw new Error("A's batch was not open when A's own submit ran — real submit would have fired");
+    });
+    const recordArweaveUploadA = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute: executeA,
+    });
+
+    // Caller B: an entirely separate verify-only call (e.g. a second
+    // upload's own non-blocking backupCodex→recordArweaveUpload) that never
+    // gets to open its own batch, because A's is still open.
+    const executeB = vi.fn();
+    const recordArweaveUploadB = createRecordArweaveUpload({
+      getCodexIdentity: () => FULL_IDENTITY,
+      getCodexGuardPublic: () => GUARD_PUB,
+      ouronetAccounts: [PRIME_ACCOUNT_ENTRY],
+      execute: executeB,
+    });
+
+    preflightSignedMock.mockResolvedValueOnce({
+      ok: true,
+      gas: 1,
+      data: null,
+      error: null,
+      warnings: [],
+      requestKey: "race-a-hash",
+      realPreflight: true,
+    });
+
+    // A starts and runs up to its own openBatch() + the stalled execute().
+    const aPromise = recordArweaveUploadA({ arweaveTxId: "tx-a", uploadedBytes: 1, verifyOnly: true });
+
+    // B races in while A's batch is still open — B's own openBatch() must
+    // throw, and B must give up WITHOUT touching A's batch.
+    await expect(
+      recordArweaveUploadB({ arweaveTxId: "tx-b", uploadedBytes: 1, verifyOnly: true }),
+    ).rejects.toThrow("A transaction batch is already being constructed");
+    expect(executeB).not.toHaveBeenCalled();
+
+    // A's batch must have survived B's failed, concurrent attempt.
+    expect(isCollecting()).toBe(true);
+    releaseA!();
+    const outcomeA = await aPromise;
+    expect(outcomeA).toEqual({
+      ok: true,
+      gas: 1,
+      data: null,
+      error: null,
+      warnings: [],
+      requestKey: "race-a-hash",
+      realPreflight: true,
+    });
+    expect(isCollecting()).toBe(false);
   });
 });
 

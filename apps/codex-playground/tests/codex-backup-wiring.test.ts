@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, it, expect, vi } from "vitest";
-import { encryptStringV2 } from "@stoachain/stoa-core/crypto";
+import { encryptStringV2, smartDecrypt } from "@stoachain/stoa-core/crypto";
 import type { ForeignKeyEntry } from "@ancientpantheon/codex-core";
 import { ARWEAVE_CHAIN_ID } from "@ancientpantheon/codex-arweave/address-book";
 import {
@@ -78,6 +78,7 @@ import { FakeSupportProbeRunner, type SupportProbeRunner } from "../../../packag
 // way.
 import type { SplitUploadRunner } from "../../../packages/codex-arweave/src/library/streaming/SplitUploadRunner.js";
 import type { RunSplitBundleUploadResult } from "../../../packages/codex-arweave/src/library/streaming/runSplitBundleUpload.js";
+import { CodexLockedError } from "@ancientpantheon/codex-ouronet/errors";
 
 // Network-touching seams `bufferedFeeCap`/`backupCodexToLibrary` reach for in
 // `buildRealPanelDeps().backupCodex` — faked at the MODULE boundary (mirrors
@@ -1385,11 +1386,16 @@ describe("buildRealPanelDeps().backupCodex — per-source PIN wiring (permaweb-p
 
   /** The #0 `ForeignKeyEntry` generated for the Prime Arweave seed — mirrors
    *  `arweave-restore-eligibility-wiring.test.ts`'s own `primeSeedIndexZeroEntry`. */
-  function primeSeedIndexZeroEntry(address: string): ForeignKeyEntry {
+  async function primeSeedIndexZeroEntry(address: string): Promise<ForeignKeyEntry> {
     return {
       id: "generated-key-id",
       chainId: ARWEAVE_CHAIN_ID,
-      encryptedKeyfile: "irrelevant-ciphertext",
+      // REAL ciphertext, not a placeholder: as of the 2026-12-07 ruling a
+      // codex backup is signed by the PRIME SEED'S #0 key, so this entry is
+      // now the one actually decrypted. It used to be inert because the
+      // backup signed with whatever account was configured — which is the
+      // bug that produced two permanently unrecoverable uploads.
+      encryptedKeyfile: await encryptStringV2(JSON.stringify(FAKE_JWK), TEST_PASSWORD),
       seedId: "seed-prime",
       index: 0,
       address,
@@ -1401,7 +1407,7 @@ describe("buildRealPanelDeps().backupCodex — per-source PIN wiring (permaweb-p
     return buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
       address: OWNER_ADDRESS,
-      foreignKeys: [entry, primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [entry, await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       getPassword: () => TEST_PASSWORD,
       getExportJson: async () => '{"codex":"export"}',
       primeOuronetAccountId: "ouro-prime",
@@ -1518,11 +1524,13 @@ describe("buildRealPanelDeps().backupCodex — self-service Arweave-upload recor
     return { id: OWNER_ADDRESS, chainId: ARWEAVE_CHAIN_ID, encryptedKeyfile, address: OWNER_ADDRESS };
   }
 
-  function primeSeedIndexZeroEntry(address: string): ForeignKeyEntry {
+  async function primeSeedIndexZeroEntry(address: string): Promise<ForeignKeyEntry> {
     return {
       id: "generated-key-id",
       chainId: ARWEAVE_CHAIN_ID,
-      encryptedKeyfile: "irrelevant-ciphertext",
+      // REAL ciphertext: as of the 2026-12-07 ruling the backup signs with
+      // the PRIME SEED'S #0 key, so this entry is the one actually decrypted.
+      encryptedKeyfile: await encryptStringV2(JSON.stringify(FAKE_JWK), TEST_PASSWORD),
       seedId: "seed-prime",
       index: 0,
       address,
@@ -1534,7 +1542,7 @@ describe("buildRealPanelDeps().backupCodex — self-service Arweave-upload recor
     return buildRealPanelDeps({
       gatewayUrl: "https://arweave.example.invalid",
       address: OWNER_ADDRESS,
-      foreignKeys: [entry, primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+      foreignKeys: [entry, await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
       getPassword: () => TEST_PASSWORD,
       getExportJson: async () => '{"codex":"export"}',
       primeOuronetAccountId: "ouro-prime",
@@ -1611,6 +1619,174 @@ describe("buildRealPanelDeps().backupCodex — self-service Arweave-upload recor
 
     await expect(deps.backupCodex('{"codex":"export"}')).resolves.toEqual({
       id: "unrecorded-tx-id",
+    });
+  });
+
+  // Owner-reported bug: "Backup failed — Codex is locked; operation
+  // 'getPassword' requires authentication" on a codex the user had just been
+  // actively using. Root cause (confirmed by reading the real closure):
+  // `getPassword()` is called from TWO places across one `backupCodex` call
+  // — once early, INSIDE `createArweaveKeyPersistence`'s `decryptArweaveKey`
+  // (realArweaveAdapter.ts:435), and again at the very end for
+  // `codexPassword` — with the slow eligibility re-derivation
+  // (`resolveRestoreEligibility`, a real RSA-4096-shaped derivation) and
+  // both reveal calls running IN BETWEEN those two reads. A real password
+  // cache whose TTL ticks over DURING that work (`cache.expiresAt <= now` —
+  // `store.ts`'s own `getPassword()` action) makes the LATE read fail even
+  // though the user was genuinely unlocked moments earlier, at the EARLY
+  // read. This codebase already identified and fixed this exact race class
+  // once before, for kickstart (`store.ts`'s own documented "F-007
+  // Captured-password semantic": "a TTL expiry that lands mid-flight does
+  // NOT abort" the operation it protects) — applying the same principle
+  // here: the EARLY read is captured once, immediately after
+  // `decryptArweaveKey` succeeds, and reused for `codexPassword` — instead
+  // of a brand-new, independently-timed-out read at the very end.
+  //
+  // Simulated with a REAL TTL mechanism (not a call-count hack, since
+  // `decryptArweaveKey`'s own internal read and this fix's capture are two
+  // genuinely separate, unavoidable calls even after the fix — the fix
+  // narrows the WINDOW between them, it cannot collapse them into one):
+  // `getPassword` checks a fake clock against a fixed expiry, and the
+  // `revealArweaveSeedSecret` reveal call — which runs AFTER the capture
+  // point this fix moves the read to, but BEFORE the original buggy late
+  // read — advances that fake clock PAST expiry, standing in for the real
+  // wall-clock time the eligibility re-derivation + reveal calls take.
+  it("a password cache whose TTL ticks over DURING the eligibility/reveal work must not fail an already-started backup — the early, already-proven-valid read is reused for codexPassword", async () => {
+    backupCodexToLibraryMock.mockClear();
+    vi.useFakeTimers();
+    try {
+      const expiresAt = Date.now() + 1000;
+      const getPassword = vi.fn(() => {
+        if (Date.now() >= expiresAt) {
+          throw new CodexLockedError("getPassword");
+        }
+        return TEST_PASSWORD;
+      });
+      const entry = await makeEntry();
+      const deps = buildRealPanelDeps({
+        gatewayUrl: "https://arweave.example.invalid",
+        address: OWNER_ADDRESS,
+        foreignKeys: [entry, await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)],
+        getPassword,
+        getExportJson: async () => '{"codex":"export"}',
+        primeOuronetAccountId: "ouro-prime",
+        primeOuronetAccount: FAKE_PRIME_ACCOUNT,
+        revealAccountSecret: async (id) => (id === "ouro-prime" ? OURONET_BITSTRING : null),
+        primeArweaveSeedId: "seed-prime",
+        revealArweaveSeedSecret: async (id) => {
+          // Stands in for the real wall-clock time a real eligibility
+          // re-derivation + reveal call would take — pushed past the fake
+          // expiry, so any getPassword() read AFTER this point would fail.
+          vi.advanceTimersByTime(2000);
+          return id === "seed-prime" ? PRIME_ARWEAVE_SEED_BITSTRING : null;
+        },
+        revealStandardApolloBitstring: async () => STANDARD_APOLLO_BITSTRING,
+        workerFactory: () => makeFakeWorker(DERIVED_ADDRESS),
+      });
+
+      await expect(deps.backupCodex('{"codex":"export"}')).resolves.toBeDefined();
+
+      const [, opts] = backupCodexToLibraryMock.mock.calls[0] as unknown as [
+        string,
+        { codexPassword: string },
+      ];
+      expect(opts.codexPassword).toBe(TEST_PASSWORD);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+
+  /**
+   * THE PAYER OF A CODEX BACKUP (owner ruling, 2026-12-07).
+   *
+   * A codex backup must be posted from the PRIME ARWEAVE SEED'S POSITION #0
+   * key — the one the Master Seed derives — and from nothing else.
+   *
+   * Why it is not a preference: recovery derives exactly one address from the
+   * seed words (`deriveArweaveSeedAtPositionZero`) and queries for backups
+   * owned by it. A backup posted from any other account is therefore INVISIBLE
+   * to seed-word recovery, permanently — and if that account was an imported
+   * key, nothing can ever re-derive it. The artifact survives on the permaweb
+   * and can never be found by the person it was made for.
+   *
+   * That is exactly what happened: two real backups were posted from an
+   * imported key ("FatHippo", `seedId: null`) because the adapter signed with
+   * whatever `address` the host had configured. Both are unrecoverable from
+   * seed words. The owner's design has one entry point to the permaweb — the
+   * Master Seed's Arweave position #0 — and this pins it.
+   */
+  describe("codex backup — pays from the Prime Arweave Seed's position #0, never the active account", () => {
+    it("signs with the prime seed's #0 key even when a DIFFERENT account is the configured owner", async () => {
+      backupCodexToLibraryMock.mockClear();
+      const imported = await makeEntry(); // the configured `address`, NOT seed-derived
+      // The two keys must be DISTINGUISHABLE, or this case passes whichever
+      // entry the adapter picks — which is exactly how its first version
+      // passed against the OLD, wrong implementation.
+      const primeZero: ForeignKeyEntry = {
+        ...(await primeSeedIndexZeroEntry(STORED_PRIME_ARWEAVE_ADDRESS)),
+        encryptedKeyfile: await encryptStringV2(
+          JSON.stringify({ ...FAKE_JWK, n: "PRIME-SEED-POSITION-ZERO-KEY" }),
+          TEST_PASSWORD,
+        ),
+      };
+
+      const deps = buildRealPanelDeps({
+        gatewayUrl: "https://arweave.example.invalid",
+        address: OWNER_ADDRESS, // an imported key, like "FatHippo"
+        foreignKeys: [imported, primeZero],
+        getPassword: () => TEST_PASSWORD,
+        getExportJson: async () => '{"codex":"export"}',
+        primeOuronetAccountId: "ouro-prime",
+        primeOuronetAccount: FAKE_PRIME_ACCOUNT,
+        revealAccountSecret: async (id) => (id === "ouro-prime" ? OURONET_BITSTRING : null),
+        primeArweaveSeedId: "seed-prime",
+        revealArweaveSeedSecret: async (id) =>
+          id === "seed-prime" ? PRIME_ARWEAVE_SEED_BITSTRING : null,
+        revealStandardApolloBitstring: async () => STANDARD_APOLLO_BITSTRING,
+        workerFactory: () => makeFakeWorker(DERIVED_ADDRESS),
+      });
+
+      await deps.backupCodex('{"codex":"export"}');
+
+      expect(backupCodexToLibraryMock).toHaveBeenCalledTimes(1);
+      const opts = (backupCodexToLibraryMock.mock.calls as unknown as Array<
+      [string, { jwk: { n?: string } }]
+    >)[0]![1];
+      // The jwk handed to the upload must be the PRIME SEED'S key, not the
+      // configured account's — this is the whole ruling.
+      expect(opts.jwk.n).toBe("PRIME-SEED-POSITION-ZERO-KEY");
+      // And explicitly NOT the configured account's key.
+      const importedJwk = JSON.parse(
+        await smartDecrypt(imported.encryptedKeyfile, TEST_PASSWORD),
+      ) as { n?: string };
+      expect(opts.jwk.n).not.toBe(importedJwk.n);
+    });
+
+    it("REFUSES when the prime seed has no position #0 key, rather than silently paying from another account", async () => {
+      backupCodexToLibraryMock.mockClear();
+      const imported = await makeEntry();
+
+      const deps = buildRealPanelDeps({
+        gatewayUrl: "https://arweave.example.invalid",
+        address: OWNER_ADDRESS,
+        foreignKeys: [imported], // no prime-seed #0 entry at all
+        getPassword: () => TEST_PASSWORD,
+        getExportJson: async () => '{"codex":"export"}',
+        primeOuronetAccountId: "ouro-prime",
+        primeOuronetAccount: FAKE_PRIME_ACCOUNT,
+        revealAccountSecret: async (id) => (id === "ouro-prime" ? OURONET_BITSTRING : null),
+        primeArweaveSeedId: "seed-prime",
+        revealArweaveSeedSecret: async (id) =>
+          id === "seed-prime" ? PRIME_ARWEAVE_SEED_BITSTRING : null,
+        revealStandardApolloBitstring: async () => STANDARD_APOLLO_BITSTRING,
+        workerFactory: () => makeFakeWorker(DERIVED_ADDRESS),
+      });
+
+      await expect(deps.backupCodex('{"codex":"export"}')).rejects.toThrow(
+        /position #0|prime arweave seed/i,
+      );
+      expect(backupCodexToLibraryMock).not.toHaveBeenCalled();
     });
   });
 });

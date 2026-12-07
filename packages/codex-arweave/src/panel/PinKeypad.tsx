@@ -27,7 +27,7 @@
 // `ArweaveSeedsArea.tsx`'s own `randomBits()`) — never `Math.random()`.
 
 import * as React from "react";
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 
 import { INFORMATICS_WARNING_STYLE } from "./informaticsStyles.js";
 
@@ -101,6 +101,16 @@ const digitButtonStyle: React.CSSProperties = {
 const MIN_PIN_LENGTH = 6;
 const MAX_PIN_LENGTH = 15;
 
+/**
+ * Owner request: a mistyped digit was impossible to catch — the buffer
+ * showed only a masked dot count, never the digits themselves. Mirrors the
+ * standard phone-keypad pattern: the just-typed digit renders in PLAIN TEXT
+ * for this long, then masks itself; every earlier digit stays a dot the
+ * entire time (only ever ONE digit revealed at once). Display-only — never
+ * changes what's buffered or what `onComplete` receives.
+ */
+const PIN_REVEAL_MS = 1000;
+
 export interface PinKeypadProps {
   /** "set": new-PIN flow — entry, then a re-entry that must match,
    *  then an explicit acknowledgment before `onComplete` fires.
@@ -145,25 +155,61 @@ export function PinKeypad(props: PinKeypadProps): React.ReactElement {
   const [firstPin, setFirstPin] = useState<string | null>(null);
   const [mismatch, setMismatch] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
+  // The ONE buffer index (if any) currently shown in plain text — see
+  // `PIN_REVEAL_MS`'s own doc comment. `null` means every digit is masked.
+  const [revealedIndex, setRevealedIndex] = useState<number | null>(null);
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Never let a stale timer outlive the component (e.g. the caller unmounts
+  // mid-reveal) or fire against a buffer that's already moved on.
+  useEffect(() => {
+    return () => {
+      if (revealTimerRef.current !== null) clearTimeout(revealTimerRef.current);
+    };
+  }, []);
+
+  function clearReveal(): void {
+    if (revealTimerRef.current !== null) {
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+    setRevealedIndex(null);
+  }
+
+  /** Reveals exactly ONE index for `PIN_REVEAL_MS`, then masks it again.
+   *  Typing a new digit before the window elapses cancels the PREVIOUS
+   *  timer first — only ever one digit revealed at a time. */
+  function armReveal(index: number): void {
+    if (revealTimerRef.current !== null) clearTimeout(revealTimerRef.current);
+    setRevealedIndex(index);
+    revealTimerRef.current = setTimeout(() => {
+      setRevealedIndex(null);
+      revealTimerRef.current = null;
+    }, PIN_REVEAL_MS);
+  }
 
   const withinRange = buffer.length >= MIN_PIN_LENGTH && buffer.length <= MAX_PIN_LENGTH;
 
   function onDigitClick(digit: number): void {
     if (buffer.length >= MAX_PIN_LENGTH) return;
+    armReveal(buffer.length);
     setBuffer((prev) => [...prev, String(digit)]);
   }
 
   function onBackspace(): void {
+    clearReveal();
     setBuffer((prev) => prev.slice(0, -1));
   }
 
   function onClear(): void {
+    clearReveal();
     setBuffer([]);
   }
 
   function onSubmitEntry(): void {
     if (!withinRange) return;
     const pin = buffer.join("");
+    clearReveal();
     if (mode === "enter") {
       // Don't outlive the one call that needed it — clear the typed buffer
       // the instant it's handed off (review finding, permaweb-pin-protection).
@@ -182,6 +228,7 @@ export function PinKeypad(props: PinKeypadProps): React.ReactElement {
   function onSubmitReentry(): void {
     if (!withinRange) return;
     const pin = buffer.join("");
+    clearReveal();
     if (pin === firstPin) {
       setMismatch(false);
       setBuffer([]);
@@ -216,7 +263,7 @@ export function PinKeypad(props: PinKeypadProps): React.ReactElement {
     return (
       <>
         <div data-testid="pin-keypad-buffer" aria-label={`${buffer.length} digits entered`}>
-          {"•".repeat(buffer.length)}
+          {buffer.map((d, i) => (i === revealedIndex ? d : "•")).join("")}
         </div>
         <div>
           {digitsOrder.map((digit, position) => (

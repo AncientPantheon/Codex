@@ -92,6 +92,26 @@ export const CODEX_MASTER_SEED = "Codex Master Seed";
 export const FORMER_CODEX_PRIME = "Former Codex Prime";
 
 /**
+ * The designation of a LEGACY koala seed installed by "Restore Legacy" when
+ * a new codex is created from words that are also valid koala (BIP39) seed
+ * words.
+ *
+ * DISTINCT from {@link FORMER_CODEX_PRIME}, which names an Ouronet ACCOUNT
+ * that used to hold the prime role in THIS codex. This names a SEED that held
+ * the prime role in the user's PREVIOUS codex — it was never prime here, and
+ * is deliberately installed non-prime (the new codex's own prime comes from
+ * the current derivation). The two must not be conflated: one is a
+ * displacement inside this codex's history, the other is an inheritance from
+ * a different codex entirely.
+ *
+ * Why it is still called "Former Codex Prime": from the USER's point of view
+ * that is exactly what it is — the seed their old codex was built on, now
+ * carried across so the keys their on-chain Ouronet account actually uses
+ * live in the new codex too.
+ */
+export const FORMER_CODEX_PRIME_SEED = "Former Codex Prime Seed";
+
+/**
  * The golden designation of an ArWeave seed that USED to be the master.
  *
  * Owner: *"the one that isn't anymore would be designated Former Master

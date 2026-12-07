@@ -172,7 +172,13 @@ async function freshCodexWithPrimeArweaveSeed(): Promise<{
     {
       id: "prime-arweave-key-0",
       chainId: ARWEAVE_CHAIN_ID,
-      encryptedKeyfile: "irrelevant-for-eligibility",
+      // No longer "irrelevant": as of the 2026-12-07 ruling the backup is
+      // SIGNED by this key — the Prime Arweave Seed's position #0 — because
+      // that is the only address a seed-words restore can look under.
+      encryptedKeyfile: await encryptStringV2(
+        JSON.stringify({ kty: "RSA", n: "prime-zero", e: "AQAB" }),
+        PW,
+      ),
       seedId: primeSeed.id,
       index: 0,
       address: addressForBits(derivedBits),

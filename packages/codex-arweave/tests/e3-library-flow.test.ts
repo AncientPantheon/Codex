@@ -927,25 +927,48 @@ describe("E3 flow — backupCodexToLibrary dual-key envelope (T3, codex-backup-e
       expect(calls).toHaveLength(0);
     });
 
-    it("omitting primeArweaveSeedBitstring (the Master Seed wrap source) throws a specific error and attempts no upload", async () => {
-      const { apiFactory, calls } = makeRecordingUploadApi();
-      const opts = baseEnvelopeOptions(apiFactory) as Record<string, unknown>;
-      delete opts.primeArweaveSeedBitstring;
-
-      await expect(
-        backupCodexToLibrary(buildMinimalExportJson(), opts as never),
-      ).rejects.toThrow(/primeArweaveSeedBitstring/);
-      expect(calls).toHaveLength(0);
-    });
-
-    it("omitting standardApolloBitstring (the Standard Apollo wrap source) throws a specific error and attempts no upload", async () => {
+    // OWNER CORRECTION, 2026-12-06. These two cases used to assert that
+    // omitting EITHER wrap source was fatal. That was wrong, and it made a
+    // backup impossible for any codex without a Codex Identity — which is
+    // most of them, the concept being optional and still being designed.
+    // `CodexIdPage`'s own backup copy has always read "protected under your
+    // Master Seed AND/OR Codex Identity", and the design's "either source
+    // alone restores it" criteria are about SUFFICIENCY to restore, never
+    // about both being mandatory to upload.
+    //
+    // The real invariant — an envelope must be openable by SOMEONE — is the
+    // both-missing case below.
+    it("omitting standardApolloBitstring is fine: a codex with no Codex Identity backs up under the Master Seed alone", async () => {
       const { apiFactory, calls } = makeRecordingUploadApi();
       const opts = baseEnvelopeOptions(apiFactory) as Record<string, unknown>;
       delete opts.standardApolloBitstring;
 
       await expect(
         backupCodexToLibrary(buildMinimalExportJson(), opts as never),
-      ).rejects.toThrow(/standardApolloBitstring/);
+      ).resolves.toBeDefined();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("omitting primeArweaveSeedBitstring is fine too, when a Standard Apollo half IS present — the 'and/or' is symmetric", async () => {
+      const { apiFactory, calls } = makeRecordingUploadApi();
+      const opts = baseEnvelopeOptions(apiFactory) as Record<string, unknown>;
+      delete opts.primeArweaveSeedBitstring;
+
+      await expect(
+        backupCodexToLibrary(buildMinimalExportJson(), opts as never),
+      ).resolves.toBeDefined();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("omitting BOTH wrap sources still throws and attempts no upload — an envelope nobody could ever open", async () => {
+      const { apiFactory, calls } = makeRecordingUploadApi();
+      const opts = baseEnvelopeOptions(apiFactory) as Record<string, unknown>;
+      delete opts.primeArweaveSeedBitstring;
+      delete opts.standardApolloBitstring;
+
+      await expect(
+        backupCodexToLibrary(buildMinimalExportJson(), opts as never),
+      ).rejects.toThrow(/at least one wrap source/i);
       expect(calls).toHaveLength(0);
     });
 
@@ -1063,6 +1086,39 @@ describe("E3 flow — Arweave-PIN wrap path (T4, codex-backup-envelope-encryptio
     beforeEach(() => {
       store = new MemoryLibraryStore();
     });
+
+    it(
+      "a PIN'd backup REPORTS its RSA-4096 derivations instead of going silent for ~27 s",
+      async () => {
+        // Review finding: `onEnvelopeProgress`'s own contract promised a
+        // named stage for "each PIN keygen", but nothing emitted one. A PIN'd
+        // source pays TWO ~13.4 s RSA-4096 derivations — once building the
+        // wrap, once in the pre-post self-check — during which the UI froze
+        // on the previous stage. That is precisely the "indistinguishable
+        // from a hung one" failure the callback exists to prevent.
+        const { apiFactory } = makeRecordingUploadApi();
+        const stages: string[] = [];
+
+        await backupCodexToLibrary(buildMinimalExportJson(), {
+          ...baseOptions(apiFactory, store),
+          masterSeedPin: "123456789",
+          pinKeygenWorkerFactory: makeRealPinWorkerFactory(),
+          onEnvelopeProgress: (_done, _total, stage) => stages.push(stage),
+        });
+
+        // The wrap-side derivation, named.
+        expect(stages.some((s) => /deriving the masterSeedPin key \(RSA-4096\)/i.test(s))).toBe(true);
+        // The self-check's SECOND derivation, named separately — otherwise
+        // the two ~13.4 s waits are indistinguishable from one hang.
+        expect(stages.some((s) => /verifying the envelope opens under masterSeed/i.test(s))).toBe(true);
+        // Secret hygiene holds on the new labels.
+        for (const stage of stages) {
+          expect(stage).not.toContain("123456789");
+          expect(stage).not.toContain(CODEX_PASSWORD);
+        }
+      },
+      240_000,
+    );
 
     it(
       "Master Seed PIN'd (Standard Apollo left default): posts ONLY the Pin pair for Master Seed — NEVER its Default pair — while Standard Apollo's Default pair posts normally, unaffected",

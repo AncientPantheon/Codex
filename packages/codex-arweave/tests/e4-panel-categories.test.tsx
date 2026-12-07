@@ -55,7 +55,10 @@ vi.mock("@ancientpantheon/codex-ouronet/zbom", async (importOriginal) => {
 
 const ARWEAVE_ADDRESS = "tzXauR_QBlPW3ZRey3xBzaiDqPqLfiqWk1SWmk2BjM4";
 const fixtureJwk = throwawayKeyfile as unknown as ArweaveJwk;
-const fakePool = { pick: () => ARWEAVE_ADDRESS } as unknown as GatewayPool;
+const fakePool = {
+  pick: () => ARWEAVE_ADDRESS,
+  getActiveEndpoint: () => "https://arweave.net",
+} as unknown as GatewayPool;
 
 /** The categories in display order, with the labels the rail renders.
  *  `codex-id` added by `codex-id-page` T1 — keep this list in sync with

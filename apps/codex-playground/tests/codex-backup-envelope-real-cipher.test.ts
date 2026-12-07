@@ -179,13 +179,21 @@ async function buildRealisticExportJson(profile: ExportProfile): Promise<{
   const payload = {
     version: "1.3",
     exportedAt: "2026-11-29T00:00:00.000Z",
-    kadenaWallets: Array.from({ length: walletCount }, (_unused, i) => ({
-      id: `kw-${i}`,
-      name: `Kadena Wallet ${i}`,
-      seedType: "koala",
-      isPrime: i === 0,
-      secret: `ENCRYPTED::kadena-seed-ciphertext-${"x".repeat(200)}`,
-    })),
+    // REAL V2 ciphertext, not an `ENCRYPTED::…` placeholder. As of the
+    // 2026-12-06 full-coverage fix the envelope re-encrypts
+    // `kadenaWallets[].secret` too, so a placeholder here would send
+    // `smartDecrypt` down its V1 fallback and fail for a reason that has
+    // nothing to do with what these cases measure. Sealing it properly also
+    // means the size profile below reflects a real codex.
+    kadenaWallets: await Promise.all(
+      Array.from({ length: walletCount }, async (_unused, i) => ({
+        id: `kw-${i}`,
+        name: `Kadena Wallet ${i}`,
+        seedType: "koala",
+        isPrime: i === 0,
+        secret: await encryptStringV2(`kadena-seed-plaintext-${i}`, CODEX_PASSWORD),
+      })),
+    ),
     ouronetWallets: [],
     addressBook: Array.from({ length: contactCount }, (_unused, i) => ({
       id: `ab-${i}`,
@@ -246,10 +254,12 @@ describe("codex-backup envelope — REAL V2 cipher, realistic export", () => {
       // REAL cipher and a realistic secret-heavy codex. It is NOT a fixed
       // multiplier: here the IDEK pass shrinks the V2-ciphertext bulk by
       // roughly as much as the whole-blob EDEK inflates it, so the ratio sits
-      // near 1 — while the secret-light profile below exceeds 1.2. A fee cap
-      // sized off the plaintext length is therefore a cap computed for a
-      // DIFFERENT transaction than the one that gets signed, whichever way
-      // the content happens to push it.
+      // near 1 — while the secret-LIGHT profile below sits materially higher
+      // (~1.16 as measured, after the 2026-12-06 full-coverage fix; it was
+      // above 1.2 before that fix replaced bulky V2 envelopes with compact
+      // IDEK blobs). A fee cap sized off the plaintext length is therefore a
+      // cap computed for a DIFFERENT transaction than the one that gets
+      // signed, whichever way the content happens to push it.
       const plaintextBytes = new TextEncoder().encode(exportJson).byteLength;
       const postedBytes = posted.data.byteLength;
       // eslint-disable-next-line no-console
@@ -258,7 +268,14 @@ describe("codex-backup envelope — REAL V2 cipher, realistic export", () => {
           `${postedBytes} B; ratio = ${(postedBytes / plaintextBytes).toFixed(4)}; whole backup ` +
           `(incl. the pre-post self-check, real V2 cipher) = ${backupMs} ms`,
       );
-      expect(postedBytes).not.toBe(plaintextBytes);
+      // The comment above claims "the ratio sits near 1"; assert THAT, rather
+      // than `not.toBe`, which passes for a one-byte difference and equally
+      // for a 100x blowup — so a regression that dropped the IDEK pass and
+      // doubled the posted bytes would have been invisible here (review
+      // finding).
+      const heavyRatio = postedBytes / plaintextBytes;
+      expect(heavyRatio).toBeGreaterThan(0.8);
+      expect(heavyRatio).toBeLessThan(1.1);
 
       // An INDEPENDENT restore of the real posted artifact, per source.
       const viaMasterSeed = await restoreCodexFromBackupEnvelope({
@@ -344,7 +361,7 @@ describe("codex-backup envelope — REAL V2 cipher, realistic export", () => {
     180_000,
   );
   it(
-    "MEASURES the secret-light profile's inflation: it EXCEEDS the 1.2x buffer the old plaintext-derived cap used, so that cap really did refuse real backups",
+    "MEASURES the secret-light profile's inflation — the posted envelope is bigger than the plaintext export, by a margin no fixed plaintext-derived buffer can predict",
     async () => {
       const store = new MemoryLibraryStore();
       const { apiFactory, calls } = makeRecordingApi();
@@ -371,12 +388,33 @@ describe("codex-backup envelope — REAL V2 cipher, realistic export", () => {
         `[measured secret-light] plaintext export = ${plaintextBytes} B; posted envelope = ` +
           `${postedBytes} B; ratio = ${ratio.toFixed(4)}`,
       );
-      // A codex whose body is mostly NOT ciphertext inflates toward the
-      // whole-blob base64 cost (~1.33x). Above 1.2x, the old
-      // `bufferedFeeCap(plaintextBytes) = quote * 12n / 10n` ceiling is
-      // smaller than the quote for the bytes actually posted whenever the
-      // gateway prices those extra bytes at all.
-      expect(ratio).toBeGreaterThan(1.2);
+      // 2026-12-06 — THIS MEASUREMENT CHANGED, and the change is the point.
+      //
+      // It used to assert `ratio > 1.2`, reading that as proof the old
+      // `bufferedFeeCap(plaintextBytes) = quote * 12n / 10n` ceiling was
+      // necessarily too small. After the full-coverage re-encryption fix the
+      // measured ratio for this profile is ~1.16, i.e. BELOW that old buffer.
+      // Nothing regressed: the fix replaces each wallet secret's V2 envelope
+      // (base64 of a JSON object carrying salt + iv + ciphertext) with a
+      // compact iv-prefixed AES-GCM blob under the IDEK, so the fields that
+      // used to ride through verbatim now get SMALLER. The envelope grew in
+      // coverage and shrank in bytes.
+      //
+      // So the honest claim is not "always above 1.2" — it is that the
+      // inflation depends on the codex's own composition (how much of its
+      // body is ciphertext vs plaintext) and cannot be known from the
+      // plaintext size alone. That is exactly why `maxRewardWinston` is
+      // DEFERRED and resolved against the bytes actually posted
+      // (`bufferedFeeCap(resolvedPool, byteSize)` in `realArweaveAdapter`),
+      // rather than any fixed multiple of the export.
+      //
+      // Bounds, not a magic number: strictly larger than the plaintext
+      // export (an envelope that did not grow would mean the whole-blob
+      // encryption or base64 step silently went missing), and below the
+      // ~1.33x base64 ceiling plus envelope overhead that any correct
+      // implementation must stay under.
+      expect(ratio).toBeGreaterThan(1.0);
+      expect(ratio).toBeLessThan(1.5);
     },
     180_000,
   );

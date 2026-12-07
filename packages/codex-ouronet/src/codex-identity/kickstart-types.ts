@@ -62,6 +62,29 @@ export interface KickstartArgsV3 {
   /** Mnemosyne account username that initiated the kickstart. Stored on
    *  `ICodexIdentity.createdBy` for audit; never used for authorization. */
   createdByUsername?: string;
+  /**
+   * "Restore Legacy" (owner request, 2026-12-06). When `true` AND
+   * `codexIdSeed` is word-mode AND those words are a valid koala (BIP39)
+   * mnemonic, kickstart ADDITIONALLY installs the legacy koala seed derived
+   * from the same words.
+   *
+   * Why: a user whose ORIGINAL codex was made with koala words has an
+   * on-chain Ouronet account keyed from that old derivation. A new codex
+   * built from the same words uses the CURRENT derivation, so it does not
+   * hold the keys that account actually uses — today they must add the koala
+   * seed by hand afterwards. This does it for them.
+   *
+   * IGNORED (silently, no throw) when the words are not koala: the consumer
+   * decides whether to OFFER the option, and a flag arriving for non-koala
+   * words means the user never saw a meaningful choice. Fabricating a seed
+   * from non-koala words would put keys in the codex corresponding to
+   * nothing the user owns.
+   *
+   * The installed seed is NOT prime, and NO locks are written for it — the
+   * existing rule governs undeletability ("a SEED is undeletable iff it
+   * holds at least one MasterKeyLock entry", `masterKeyLocks.ts`).
+   */
+  restoreLegacyKoalaSeed?: boolean;
 }
 
 /** v0.3 KickstartResult — every entity the atomic kickstart produced. */
