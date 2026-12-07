@@ -2,6 +2,89 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.9.0 — 2026-12-07
+
+**MINOR — the permaweb backup is now actually recoverable, and a codex can no
+longer end up holding secrets under two different passwords.** Every defect
+below was found by running the real flow against a local permaweb testbed
+with a real codex. None was visible to a green test suite: the fixtures
+encoded the same assumptions as the code.
+
+### The backup was not recoverable
+
+- **6 of 105 secret fields were re-encrypted.** `IMPORT_EXPORT_CONTRACT.md`
+  §6 fixed the set at three paths ("never a fourth, never fewer"). A real
+  codex carries eight: `kadenaWallets[].secret`/`.wordsSecret`,
+  `ouronetWallets[].secret`/`.backup`, and `arweaveSeeds[].wordsSecret` were
+  never touched. Those 99 fields travelled into the envelope still sealed
+  under the password the codex had at upload time, so restoring under a NEW
+  password produced a codex whose wallet secrets still needed the OLD one —
+  a restore that *looks* like it worked. §6 now lists all eight, mirrored by
+  the exported `BACKUP_SECRET_FIELD_PATHS`, and a coverage test fails if the
+  table and the code disagree or if any marked secret survives a walk.
+
+- **BEHAVIOUR CHANGE — the payer.** A backup is now signed and paid for by
+  the Prime Arweave Seed's **position #0** key, never by whichever account is
+  configured. Recovery derives exactly one address from the seed words, so a
+  backup posted from any other account is invisible to seed-word recovery
+  permanently — and if that account was an imported key, nothing can ever
+  re-derive it. A backup with no position #0 key now REFUSES rather than
+  producing an artifact that survives forever and can never be found.
+
+- **Restore from the permaweb had no entry point.** The wizard was mounted
+  only inside a loaded codex, while the restore action refuses to run into a
+  codex that already holds data — reachable only from the one state where it
+  could never succeed. The landing screen offered only the `.json` a user
+  would have lost. There is now a dedicated recovery entry that mounts an
+  empty codex, and it hands off to the dashboard when the restore lands.
+
+- **Both wrap sources were mandatory**, so a codex without a Codex Identity
+  could not back up at all — contradicting the product's own "protected under
+  your Master Seed **and/or** Codex Identity". Each source is now
+  independently optional with at least one required; a source that does not
+  exist contributes no wrap tags rather than a wrap under an empty bitstring.
+
+- **A PIN supplied for an absent wrap source was silently dropped**, posting
+  a permanent upload with no PIN protection while the user believed it had
+  some. Refused before any work.
+
+- **Legacy envelopes stay restorable.** Widening the inventory would have made
+  every backup already on chain un-restorable, because the restore walk would
+  IDEK-decrypt fields that were never IDEK-encrypted. Still-sealed envelopes
+  now pass through untouched.
+
+### A codex could hold two passwords
+
+`authenticate()` cached whatever password it was handed without checking it.
+A one-character typo therefore "unlocked" the codex, and a structural
+migration run afterwards CREATED a new secret field under that typo — one
+field of 105 on a different key, invisible for six weeks until a backup
+touched it and died with a bare `AES-GCM auth-tag failure`.
+
+- Unlock now verifies the password against real ciphertext before caching it,
+  with a three-state verdict so a fresh codex is never locked out and a
+  broken verifier fails open.
+- A **write-time invariant** at the persist boundary refuses to persist any
+  newly-introduced secret that does not open under the current password.
+  Codices that already contain one stay writable — otherwise the repair
+  itself could never run.
+- `findStaleSecrets` (read-only) detects them; `resealStaleSecrets` repairs
+  them, refusing a reversed repair and verifying each re-sealed field
+  round-trips before discarding the only copy of the original.
+
+### Also
+
+- Determinate progress on every long phase — backup, repair, unlock, restore
+  and re-seal are each ~105 PBKDF2-SHA512/600k derivations, previously silent.
+- **Restore Legacy**: when new-codex seed words are also a valid koala (BIP39)
+  mnemonic, optionally install the legacy koala seed derived from the same
+  words as "Former Codex Prime Seed" — non-prime, no locks written, the
+  existing undeletability rule governs.
+- **Permaweb upload history** read from Arweave itself, so it works with no
+  Codex Identity and no chain registration.
+- `changeCodexPassword` now mirrors re-keyed `arweaveSeeds` into state; they
+  were persisted but left stale in memory for the rest of the session.
+
 ## 1.8.1 — 2026-11-27
 
 **PATCH — critical. The migration engine sent `C_RotateStoa` a BARE public key
