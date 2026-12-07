@@ -52,6 +52,37 @@ function seed(id: string, secret: string): IStoaChainSeed {
   return { id, seedType: "koala", version: "2", index: 0, secret, main: "k:aa" } as unknown as IStoaChainSeed;
 }
 
+/**
+ * Counts PBKDF2 key derivations until `stop()`.
+ *
+ * The guard's cost is "how many derivations did this write perform", and
+ * `crypto.subtle.deriveKey` with a PBKDF2 algorithm is the single chokepoint
+ * every one of them passes through (stoa-core's v1 and v2 crypto both route
+ * here). Counting is exact and machine-independent; wall-clock timing is
+ * neither — it measures the host's PBKDF2 throughput, which is how the
+ * earlier version of these assertions came to fail on a CI runner.
+ *
+ * Patches the prototype rather than the instance because `crypto.subtle` is
+ * a getter on some hosts, and restores it in `stop()`.
+ */
+function countPbkdf2Derivations(): { stop: () => number } {
+  const proto = Object.getPrototypeOf(globalThis.crypto.subtle) as SubtleCrypto;
+  const slot = proto as unknown as Record<string, unknown>;
+  const real = proto.deriveKey;
+  let count = 0;
+  slot.deriveKey = function (this: SubtleCrypto, algo: AlgorithmIdentifier, ...rest: unknown[]) {
+    const name = typeof algo === "string" ? algo : (algo as Algorithm).name;
+    if (name === "PBKDF2") count += 1;
+    return (real as unknown as (...a: unknown[]) => unknown).call(this, algo, ...rest);
+  };
+  return {
+    stop: () => {
+      slot.deriveKey = real;
+      return count;
+    },
+  };
+}
+
 describe("secret write guard", () => {
   it("REFUSES a write introducing a secret sealed under a different password", async () => {
     const store = await unlockedStore();
@@ -96,15 +127,14 @@ describe("secret write guard", () => {
     // introduces no NEW ciphertext must perform no derivation at all.
     const store = await unlockedStore();
     await store.getState().actions.addStoaChainSeed(seed("s-1", await encryptStringV2("a", PW)));
-    const t0 = Date.now();
-    // Any write that introduces no NEW ciphertext.
     await store.getState().actions.addStoaChainSeed(seed("s-2", await encryptStringV2("a", PW)));
-    const t1 = Date.now();
+
+    // A write that introduces no NEW ciphertext must derive nothing at all.
+    // Counted rather than timed, for the reason given on
+    // `countPbkdf2Derivations`.
+    const derivations = countPbkdf2Derivations();
     await store.getState().actions.setActiveStoaChainWallet?.("s-1");
-    // A single PBKDF2-SHA512/600k is ~200ms+; a no-new-secret write must be
-    // far below that.
-    void t0;
-    expect(Date.now() - t1).toBeLessThan(150);
+    expect(derivations.stop()).toBe(0);
   }, T.timeout);
 
   it("still allows a legitimate whole-codex rotation (changeCodexPassword)", async () => {
@@ -139,19 +169,28 @@ describe("secret write guard", () => {
  */
 describe("secret write guard — declared rotations skip re-verification", () => {
   it("does not re-derive what a declared rotation just sealed", async () => {
+    const FIELDS = 6;
     const store = await unlockedStore();
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < FIELDS; i++) {
       await store.getState().actions.addStoaChainSeed(seed(`r-${i}`, await encryptStringV2(`v${i}`, PW)));
     }
-    const t0 = Date.now();
-    await store.getState().actions.changeCodexPassword(PW, "another-password-entirely");
-    const elapsed = Date.now() - t0;
 
-    // The rotation itself is 2 derivations per field; the guard must not add
-    // a third. A generous ceiling that still fails loudly if the guard
-    // re-walks everything.
-    const rotationOnly = 6 * 2;
-    expect(elapsed).toBeLessThan((rotationOnly + 4) * 400);
+    const derivations = countPbkdf2Derivations();
+    await store.getState().actions.changeCodexPassword(PW, "another-password-entirely");
+    const used = derivations.stop();
+
+    // Counted, not timed. An earlier version of this test asserted a
+    // wall-clock budget and failed on CI at 6969ms against a 6400ms ceiling
+    // (run 47835123853) — it was measuring the runner's PBKDF2 throughput,
+    // not the guard. Derivation count is the actual property and is
+    // identical on every machine.
+    //
+    // A rotation costs 2 derivations per field (decrypt under the old
+    // password, encrypt under the new) plus one pre-flight check: 2n+1. If
+    // the guard re-walked the freshly-written ciphertexts it would add a
+    // third per field, so anything at or above 3n lands well outside this
+    // ceiling.
+    expect(used).toBeLessThanOrEqual(2 * FIELDS + 2);
   }, T.timeout);
 
   it("an UNDECLARED write still refuses a divergent secret", async () => {
