@@ -397,16 +397,40 @@ export default function ActivateSmartAccountModal({
               gasPrice,
             })
             .setNetworkId(STOACHAIN_NETWORK)
+            // GAS_PAYER ONLY. The `coin.TRANSFER` caps that used to ride
+            // here are gone, and their absence is the fix: this activation's
+            // STOA fee is collected INSIDE the module
+            // (XE_CollectStoa -> XB_CollectStoaWithTrigger ->
+            // XB_CollectStoaDiscountedFrom -> XB_CollectStoaFull ->
+            // XB_CollectDalosFuel -> XB_MoveDalosFuel -> coin.transfer), with
+            // the payer's guard enforced on the way in. That is a bare
+            // enforce-guard, and a signer carrying ANY capability list
+            // authorises only the listed capabilities, so it can never
+            // satisfy it — the payment key therefore signs BARE, via
+            // `guards:` below. GAS_PAYER must still be declared (without it
+            // the gas station's own capability guard refuses and the tx fails
+            // to buy gas), and must sit on a key that is NOT the payment key
+            // and NOT a guard key. See RegisterStoicTagModal for the full
+            // mainnet evidence.
             .addSigner(capsKeyPub, (w: any) => [
               w(`${STOACHAIN_NAMESPACE}.DALOS.GAS_PAYER`, "", { int: 0 }, { decimal: "0.0" }),
-              ...receivers.map((receiver: string, i: number) =>
-                w("coin.TRANSFER", effectiveStoaChainAddr, receiver, { decimal: String(amounts[i]) })
-              ),
             ]);
-          for (const gp of guardPubs) builder = (builder as any).addSigner(gp);
+          // One signer entry per pubkey — a second `addSigner` for a pubkey
+          // that already carries a clist MERGES into it rather than adding a
+          // bare signature.
+          const alreadySigned = new Set<string>([capsKeyPub]);
+          for (const gp of guardPubs) {
+            if (alreadySigned.has(gp)) continue;
+            alreadySigned.add(gp);
+            builder = (builder as any).addSigner(gp);
+          }
           return (builder as any).createTransaction();
         },
-        guards: [newAccountGuard],
+        // The payer key declared as a GUARD, not a capability: that is what
+        // gives it a BARE signature (through `guardPubs`) and keeps
+        // `selectCapsSigningKey` — which otherwise PREFERS the payment key —
+        // from putting the GAS_PAYER clist straight back onto it.
+        guards: [newAccountGuard, { pred: "keys-all", keys: [primeKey0] }],
         paymentKey: primeKey0,
         resolvedForeignKeys: resolvedManualKeys,
       });

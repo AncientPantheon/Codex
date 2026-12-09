@@ -509,19 +509,75 @@ export default function RegisterStoicTagModal({
             .addSigner(capsKeyPub, (w: any) => [
               w(`${STOACHAIN_NAMESPACE}.DALOS.GAS_PAYER`, "", { int: 0 }, { decimal: "0.0" }),
             ])
-            // Patron's payment key: one coin.TRANSFER per protocol split receiver
-            // (amounts are the on-chain, discount-applied stoa-split).
-            .addSigner(paymentKP.publicKey, (w: any) =>
-              receivers.map((receiver, i) =>
-                w("coin.TRANSFER", paymentKeyAddr, receiver, { decimal: String(mayComeWithDeimal(amounts[i])) }),
-              ),
-            );
-          for (const gp of guardPubs) builder = (builder as any).addSigner(gp);
+            // The patron's payment key signs BARE — no capability list at all.
+            //
+            // The STOA fee is not a top-level `coin.transfer`. The chain
+            // reaches it INSIDE the module: C_RegisterStoicTag ->
+            // XB_CollectStoaDiscountedFrom -> XB_CollectStoaFull ->
+            // XB_CollectDalosFuel -> XB_MoveDalosFuel -> (coin::transfer),
+            // with the sender resolved as `(DALOS.UR_AccountStoa patron)` —
+            // the patron's kadena-konto, a `k:` account whose guard is
+            // `keys-all` over that one key. That is a BARE enforce-guard, and
+            // a signer carrying ANY clist authorises only the listed
+            // capabilities, so it can never satisfy it. Verified on mainnet
+            // /local with identical keys, only the clist differing: scoped to
+            // the four coin.TRANSFER legs -> "Keyset failure ( keys-all ):
+            // 35d9be77f2..."; scoped to nothing but GAS_PAYER -> the same
+            // failure; bare -> succeeds. The coin.TRANSFER caps are not
+            // merely insufficient, they are the defect.
+            //
+            // Two traps this shape avoids, both verified the same way:
+            //   - A second entry for this pubkey does NOT add a bare
+            //     signature: `patchCommand` MERGES by pubkey and concatenates
+            //     clists, so the signature stays scoped. Emit exactly one
+            //     entry per pubkey.
+            //   - GAS_PAYER must still be declared, on a DIFFERENT key. A
+            //     bare signature satisfies enforce-guard but does not acquire
+            //     the gas station's `DALOS|NATIVE-AUTOMATIC` capability
+            //     guard: with GAS_PAYER declared nowhere the transaction
+            //     passes plain /local and then fails `preflight=true` with
+            //     "Failed to buy gas". Putting GAS_PAYER on a GUARD key
+            //     instead fails too, naming that key — every key needed for a
+            //     bare enforce-guard must itself be unscoped.
+            //
+            // The payment key is NOT added here. It rides in `guards:` below,
+            // which is what makes both of those traps structurally
+            // impossible rather than merely avoided.
+            ;
+          // One signer entry per pubkey, and never a clist on a key that has
+          // to satisfy a bare enforce-guard. `guardPubs` now includes the
+          // payment key, so this loop is what gives it its bare signature.
+          const alreadySigned = new Set<string>([capsKeyPub]);
+          for (const gp of guardPubs) {
+            if (alreadySigned.has(gp)) continue;
+            alreadySigned.add(gp);
+            builder = (builder as any).addSigner(gp);
+          }
           return (builder as any).createTransaction();
         },
         // Tagged account's guard proves ownership; patron alongside. For
         // Smart accounts this is the chosen enforce-one branch keyset.
-        guards: [finalPatronGuard, accountAuthGuard],
+        //
+        // The third entry is the patron's PAYMENT key, declared as a guard
+        // rather than as a capability — the same shape OuronetUI settled on.
+        // Carrying it here, instead of as a scoped signer, does two things at
+        // once, and both are required:
+        //   - it reaches `addSigner(gp)` through `guardPubs` above, i.e. BARE,
+        //     which is the only form the in-module fee enforce accepts; and
+        //   - it enters the strategy's `pureSigningPubs`, so
+        //     `selectCapsSigningKey` — which otherwise PREFERS the payment
+        //     key — skips it and puts GAS_PAYER on a different Codex key.
+        // Passing `paymentKey: null` instead does NOT achieve the second
+        // part: that selector's fallback branch walks every Codex pubkey and
+        // happily returns the payment key anyway.
+        // If no other Codex key is free, the strategy now refuses with its own
+        // "No GAS_PAYER key available" rather than emitting a transaction the
+        // chain will reject.
+        guards: [
+          finalPatronGuard,
+          accountAuthGuard,
+          { pred: "keys-all", keys: [paymentKP.publicKey] } as IKeyset,
+        ],
         paymentKey: paymentKP.publicKey,
         resolvedForeignKeys: resolvedManualKeys,
         extraSigners: [paymentKP],

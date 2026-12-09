@@ -2,6 +2,48 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.9.1 — 2026-12-09
+
+**PATCH — every Ouronet operation that pays a native-STOA fee could not be
+signed.** Each failed on chain with Pact's own `Keyset failure ( keys-all ):
+<key>`, naming a key that WAS already in the transaction's signer list —
+which is why it read as a missing signature and resisted diagnosis.
+
+Root cause: the patron's payment key was declared as a signer **scoped** to
+`coin.TRANSFER` capabilities. The STOA fee is not a top-level `coin.transfer`
+— the chain reaches it inside the module (`XB_Collect* ->
+XB_CollectDalosFuel -> XB_MoveDalosFuel -> coin.transfer`) with the sender
+resolved as `(DALOS.UR_AccountStoa patron)`, the patron's `kadena-konto`: a
+`k:` account whose guard is `keys-all` over one key. That is a bare
+`enforce-guard`, and a signer carrying ANY capability list authorises only
+the listed capabilities, so it can never satisfy it. Verified on mainnet with
+identical keys and only the capability list differing — scoped to the four
+transfer legs fails, scoped to nothing but `GAS_PAYER` fails, bare succeeds.
+
+Fixed by carrying the payment key in the signing `guards:` array rather than
+as a capability. That single move both gives it a BARE signature and keeps
+`selectCapsSigningKey` — which otherwise PREFERS the payment key — from
+putting the `GAS_PAYER` capability list back onto it. Two traps it also
+closes: a second `addSigner` for a pubkey that already has a capability list
+MERGES into it rather than adding a bare signature; and `GAS_PAYER` cannot
+simply be dropped, because a bare signature satisfies `enforce-guard` but
+does not acquire the gas station's own capability guard — omitting it passes
+a local simulation and then fails to buy gas on submit.
+
+Applied to all five flows that share that fee path: Register StoicTag,
+Activate Apollo->Pythia Key, Rename Dual Lane, and Activate Standard/Smart
+Account. Deliberately NOT applied to `SendStoa`/`SendKadena`/
+`nativeStoaTransfer`, which call `coin.transfer` at top level where
+`coin.TRANSFER` is `@managed` and the capability list is REQUIRED — the
+dividing rule is whether the transfer is invoked by the transaction or
+reached inside a module with the guard enforced on the way in.
+
+Also: removed a debug `console.log` that dumped transaction signer material
+to the browser console on every Apollo->Pythia activation.
+
+Owner-verified end to end after the fix: "The chain accepts this transaction
+· 5,218 gas".
+
 ## 1.9.0 — 2026-12-07
 
 **MINOR — the permaweb backup is now actually recoverable, and a codex can no

@@ -353,12 +353,17 @@ export default function RenameDualLaneModal({
             .addSigner(capsKeyPub, (w: any) => [
               w(`${STOACHAIN_NAMESPACE}.DALOS.GAS_PAYER`, "", { int: 0 }, { decimal: "0.0" }),
             ])
-            .addSigner(paymentKP.publicKey, (w: any) =>
-              receivers.map((receiver, i) =>
-                w("coin.TRANSFER", paymentKeyAddr, receiver, { decimal: String(mayComeWithDeimal(amounts[i])) }),
-              ),
-            );
-          const alreadySigned = new Set<string>([capsKeyPub, paymentKP.publicKey]);
+            // The patron's PAYMENT key is deliberately NOT a signer here.
+            // It rides in `guards:` below so it is signed BARE — the Ouronet
+            // STOA fee reaches `coin.transfer` INSIDE the module
+            // (XB_Collect* -> XB_CollectDalosFuel -> XB_MoveDalosFuel) with
+            // the sender's guard enforced on the way in, and a bare
+            // enforce-guard is not satisfiable by a signer carrying any
+            // capability list. See RegisterStoicTagModal's `guards:` note for
+            // the full evidence, including why GAS_PAYER must still be
+            // declared and must sit on a different key.
+            ;
+          const alreadySigned = new Set<string>([capsKeyPub]);
           for (const gp of guardPubs) {
             if (alreadySigned.has(gp)) continue;
             alreadySigned.add(gp);
@@ -366,7 +371,12 @@ export default function RenameDualLaneModal({
           }
           return (builder as any).createTransaction();
         },
-        guards,
+        // The patron's payment key, declared as a GUARD rather than as a
+        // capability: that is what gives it a BARE signature (via `guardPubs`)
+        // and simultaneously keeps `selectCapsSigningKey` — which otherwise
+        // PREFERS the payment key — from putting the GAS_PAYER clist back on
+        // it. See RegisterStoicTagModal for the mainnet evidence.
+        guards: [...guards, { pred: "keys-all", keys: [paymentKP.publicKey] }],
         paymentKey: paymentKP.publicKey,
         resolvedForeignKeys: resolvedManualKeys,
         extraSigners: [paymentKP],

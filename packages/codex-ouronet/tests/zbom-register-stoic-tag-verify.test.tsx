@@ -125,6 +125,17 @@ const { publicKey: KEY_PAYMENT } = await StoaChainWalletBuilder.createWalletPair
   1,
   "koala",
 );
+// A THIRD key, and it is load-bearing: the guard key and the payment key are
+// both pure (bare) signers now — the payment key by way of the `guards:`
+// array — so `selectCapsSigningKey` must find some OTHER Codex key to carry
+// GAS_PAYER. With only two keys it correctly refuses ("No GAS_PAYER key
+// available"), which is a real codex state but not the one under test here.
+const { publicKey: KEY_CAPS } = await StoaChainWalletBuilder.createWalletPairFromMnemonic(
+  PASSWORD,
+  mnemonic,
+  2,
+  "koala",
+);
 const encryptedMnemonic = await smartEncrypt(mnemonic, PASSWORD, "1.0");
 
 const SEED: IStoaChainSeed = {
@@ -139,6 +150,7 @@ const SEED: IStoaChainSeed = {
   accounts: [
     { index: 0, publicKey: KEY_GUARD, derivationPath: "m/44'/626'/0'/0/0" },
     { index: 1, publicKey: KEY_PAYMENT, derivationPath: "m/44'/626'/0'/0/1" },
+    { index: 2, publicKey: KEY_CAPS, derivationPath: "m/44'/626'/0'/0/2" },
   ],
 };
 
@@ -450,6 +462,104 @@ describe("<RegisterStoicTagModal> — Verify without sending (docs/work/zbom-ver
       // The Verify button must be usable again, not permanently disabled.
       const verifyButtonAfter = await screen.findByRole("button", { name: /verify without sending/i });
       expect((verifyButtonAfter as HTMLButtonElement).disabled).toBe(false);
+    },
+    40000,
+  );
+});
+
+/**
+ * REGRESSION — the patron's payment key must sign UNSCOPED.
+ *
+ * Owner-reported 2026-12-08: "Register StoicTag — Keyset failure ( keys-all ):
+ * 35d9be77f2…". Reproduced verbatim against the live `stoa` network
+ * (node1.stoachain.com, `/local?signatureVerification=false`, which is exactly
+ * what `CodexSigningStrategy`'s own `dirtyRead` simulate step calls, and where
+ * the message is raised):
+ *
+ *   payment key scoped to coin.TRANSFER only  -> Keyset failure ( keys-all ): 35d9be77f2...
+ *   payment key scoped AND unscoped           -> SUCCESS
+ *   payment key unscoped, no TRANSFER caps    -> SUCCESS
+ *
+ * Why: the STOA fee is not a top-level `coin.transfer`. The chain reaches it
+ * through `TS01-C4 CODEX|C_RegisterStoicTag` -> `XB_CollectStoaDiscountedFrom`
+ * -> `XB_CollectStoaFull` -> `XB_CollectDalosFuel`, which resolves the sender
+ * as `(DALOS.UR_AccountStoa patron)` — the patron's `kadena-konto`, a `k:`
+ * account whose guard is precisely `keys-all` over that one key, which is why
+ * the error names the payment key and that predicate — and then calls
+ * `(ref-coin::transfer …)` on `stoa-ns.fungible-v1`. That enforce is satisfied
+ * only by a BARE signature; a signature scoped to a capability list never
+ * satisfies it, however exactly the `coin.TRANSFER` args match (verified: the
+ * INFO split and the collector's split are identical, and `OI|UR_StoaTargets`
+ * is deliberately ordered so `targets[i]` pairs with `split[i]`).
+ *
+ * The clist cannot simply be augmented: `patchCommand` MERGES a second
+ * `addSigner` for a pubkey already present by concatenating clists, so a
+ * follow-up bare `addSigner(pub)` leaves the signature scoped. Scoped or
+ * unscoped are the only two reachable shapes, and only unscoped works.
+ */
+describe("<RegisterStoicTagModal> — the STOA payment key signs unscoped", () => {
+  it(
+    "declares the patron's payment key as a BARE signer, not one scoped to coin.TRANSFER",
+    async () => {
+      let simCmd: Record<string, unknown> | null = null;
+      const dirtyReadMock = vi.fn(async (tx: { cmd: string }) => {
+        simCmd = JSON.parse(tx.cmd) as Record<string, unknown>;
+        return { result: { status: "success" }, gas: 500 };
+      });
+      const submitMock = vi.fn(async () => ({ requestKey: "real-broadcast-key" }));
+      preflightSignedMock.mockResolvedValue({
+        ok: true, gas: 1, data: null, error: null, warnings: [],
+        requestKey: "unscoped-req-key", realPreflight: true,
+      });
+
+      await mount({ dirtyRead: dirtyReadMock, submit: submitMock });
+      await type("type your StoicTag…", "Unscoped");
+
+      // The verify path runs the modal's OWN build closure unchanged — the
+      // same guards/paymentKey/extraSigners construction as a real Execute
+      // (see RegisterStoicTagModal's note at the `openBatch()` call) — so the
+      // signer shape asserted below is exactly what a real send would carry.
+      const verifyButton = await screen.findByRole("button", { name: /verify without sending/i });
+      await waitFor(() => expect((verifyButton as HTMLButtonElement).disabled).toBe(false), {
+        timeout: 20000,
+      });
+      await act(async () => {
+        fireEvent.click(verifyButton);
+      });
+
+      await waitFor(() => expect(dirtyReadMock).toHaveBeenCalledTimes(1), { timeout: 20000 });
+      expect(simCmd).not.toBeNull();
+
+      const signers = (simCmd as unknown as {
+        signers: { pubKey: string; clist?: { name: string }[] }[];
+      }).signers;
+
+      // (1) EXACTLY ONE entry per pubkey. A second entry for a pubkey that
+      //     already has a clist does not add a bare signature — the builder
+      //     merges by pubkey and concatenates clists — and a bare entry
+      //     alongside a clisted one for the same key fails on chain too
+      //     (verified). A count-only assertion passes throughout this entire
+      //     bug, so the shape is what is asserted here.
+      const pubKeys = signers.map((s) => s.pubKey);
+      expect(pubKeys.length).toBe(new Set(pubKeys).size);
+
+      // (2) The payment key must be present and BARE. Any clist — even one
+      //     holding nothing but GAS_PAYER — makes the chain's bare
+      //     enforce-guard on `k:<payment key>` reject it.
+      const paymentSigner = signers.find((s) => s.pubKey === KEY_PAYMENT);
+      expect(paymentSigner).toBeDefined();
+      expect(paymentSigner?.clist ?? []).toEqual([]);
+
+      // (3) GAS_PAYER must STILL be declared, on some other key. Dropping it
+      //     entirely passes plain /local and then fails `preflight=true` with
+      //     "Failed to buy gas: Capability not acquired" — a bare signature
+      //     satisfies enforce-guard but does not acquire the gas station's
+      //     capability guard.
+      const gasSigner = signers.find((s) =>
+        (s.clist ?? []).some((c) => c.name.endsWith("DALOS.GAS_PAYER")),
+      );
+      expect(gasSigner).toBeDefined();
+      expect(gasSigner?.pubKey).not.toBe(KEY_PAYMENT);
     },
     40000,
   );
