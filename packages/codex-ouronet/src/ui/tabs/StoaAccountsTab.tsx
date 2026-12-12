@@ -171,23 +171,35 @@ const sharedActionIconStyle: React.CSSProperties = { width: 15, height: 15 };
  *  "instead of STOA word we use its emblem/icon which is ❖ colour yellow,
  *  and for UrStoa is ✦ colour grey" — replaces the desktop row's literal
  *  " STOA" unit suffix on mobile, where space is at a premium. */
-const BALANCE_EMBLEM: Record<BalanceMode, { glyph: string; color: string }> = {
+export const BALANCE_EMBLEM: Record<BalanceMode, { glyph: string; color: string }> = {
   stoa: { glyph: "❖", color: "#eab308" },
   urstoa: { glyph: "✦", color: "#9ca3af" },
-  // Unity (docs/work/unity-balance-column/design.md D1). TWO deliberate
-  // departures from the two lines above, both of which exist because the
-  // consumer app's handoff got this exact pair of values wrong:
+  // Unity (docs/work/unity-balance-column/design.md D1).
   //
-  //  • `String.fromCodePoint(0x1ee4)`, not a pasted literal — the explorer's
-  //    house convention (`StoaExplorer/frontend-stoa/src/lib/unity.ts:14`,
-  //    whose own comment records replacing an earlier U+1368 over tofu risk)
-  //    because it is greppable and reviewable without trusting the reader's
-  //    font. Unity is `Ụ` U+1EE4 — LATIN CAPITAL LETTER U WITH DOT BELOW —
-  //    and the consumer has `Ṳ` U+1E72 (DIAERESIS below) in three places
-  //    including a test that asserts it, so a green test pins the wrong
-  //    glyph there. U+1EE4 vs U+1E72 is precisely the confusion the
-  //    fromCodePoint convention exists to prevent, which is why it wins here
-  //    over local consistency with the two pasted literals above.
+  //  • `Ů` U+016E — LATIN CAPITAL LETTER U WITH RING ABOVE — because the
+  //    OWNER'S RULING (2026-12-12) is that Unity's mark must be a character
+  //    that EXISTS IN `DALOS|CHARSET`: that 256-glyph set is what every
+  //    on-chain Ouronet name is built from, so a mark outside it can never be
+  //    written on chain beside the asset it marks.
+  //
+  //    THREE GLYPHS WERE WRONG BEFORE THIS ONE, and the history is kept
+  //    because each failed a different check:
+  //      `Ṳ` U+1E72 — the consumer's value. Not the explorer's mark at all.
+  //      `Ụ` U+1EE4 — the explorer's mark, and what 1.10.0 SHIPPED. Correct
+  //                   against the explorer, absent from DALOS|CHARSET.
+  //      `Ů` U+016E — index 119 of DALOS_GLYPHS. Verified here, not taken on
+  //                   trust: see `dalosGlyphs.ts`, this package's byte-for-byte
+  //                   port of DALOS_Crypto's CharacterMatrix.go.
+  //    Nobody checked the alphabet the glyph has to live in; everyone checked
+  //    a different authority and was locally right.
+  //
+  //    THE TEST ASSERTS MEMBERSHIP AND INDEX, NOT A CODEPOINT. A codepoint
+  //    assertion is what kept the consumer's wrong glyph green for weeks, and
+  //    what would have kept ours green too. See `ui-unity-balance-column`.
+  //
+  //    DO NOT "FIX" `❖` AND `✦` BY ANALOGY. U+2756 and U+2726 are absent from
+  //    DALOS|CHARSET and that is CORRECT: they are typographic unit marks,
+  //    never part of a DALOS name. Only Unity's glyph had to be DALOS-valid.
   //
   //  • `#22d3ee` is a DECISION, not a lookup. No Unity brand hex exists
   //    anywhere in the workspace: the explorer colours Unity with Tailwind
@@ -199,7 +211,7 @@ const BALANCE_EMBLEM: Record<BalanceMode, { glyph: string; color: string }> = {
   //    neither step) and NOT `#8c6329` (the EMBLEM colour, documented as the
   //    mean RGB of non-background pixels of a photographed gold mark, not a
   //    UI colour). One line to change here if a real token ever appears.
-  unity: { glyph: String.fromCodePoint(0x1ee4), color: "#22d3ee" },
+  unity: { glyph: String.fromCodePoint(0x016e), color: "#22d3ee" },
 };
 
 /** The toggle's modes in display order, and their labels. */

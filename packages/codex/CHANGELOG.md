@@ -2,6 +2,34 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.10.1 — 2026-12-12
+
+**PATCH — Unity's glyph was wrong in 1.10.0.** It shipped `Ụ` U+1EE4, the mark
+the Stoa Explorer prints. The owner's ruling (made the same day, after 1.10.0
+was cut) is that Unity's mark must be a character that **exists in
+`DALOS|CHARSET`** — the 256-glyph set every on-chain Ouronet name is built
+from — because a mark outside it can never be written on chain beside the
+asset it marks. U+1EE4 is not in that set. Unity is now `Ů` **U+016E**, index
+119, verified against this package's own byte-for-byte port of DALOS_Crypto's
+`CharacterMatrix.go` rather than taken on trust.
+
+Three glyphs were wrong before this one, each failing a different check, and a
+codepoint assertion would have passed for all three: `Ṳ` U+1E72 (not the
+explorer's mark at all), `Ụ` U+1EE4 (the explorer's mark, absent from the DALOS
+set), `Ů` U+016E (in the set, at index 119). Nobody checked the alphabet the
+glyph has to live in; everyone checked a different authority and was locally
+right.
+
+**So the test now asserts MEMBERSHIP AND INDEX against the charset, not a
+codepoint.** A codepoint assertion is what kept the wrong glyph green in the
+consumer's repo for weeks and would have kept ours green too. `❖` (U+2756) and
+`✦` (U+2726) are deliberately NOT in the DALOS set and are pinned that way:
+they are typographic unit marks, never part of a DALOS name, so only Unity's
+glyph had to be DALOS-valid.
+
+Unity's colour is unchanged (`#22d3ee`) and remains a recorded DECISION rather
+than a brand constant — no Unity brand hex exists anywhere in the workspace.
+
 ## 1.10.0 — 2026-12-12
 
 **MINOR — a third kind of Ouronet account: one added BY ADDRESS, with no seed

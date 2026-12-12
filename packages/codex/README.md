@@ -58,9 +58,11 @@ The four internal member packages (`codex-core`, `codex-ui`, `codex-ouronet`, `c
 
 ## Status
 
-Version `1.10.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
+Version `1.10.1` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
 
 ## Version history
+
+**v1.10.1** — Unity's glyph was wrong in 1.10.0. It shipped `Ụ` U+1EE4 — the mark the Stoa Explorer prints — but the owner's ruling, made the same day and after 1.10.0 was cut, is that Unity's mark must be a character that **exists in `DALOS|CHARSET`**: that 256-glyph set is what every on-chain Ouronet name is built from, so a mark outside it can never be written on chain beside the asset it marks. U+1EE4 is not in it. Unity is now `Ů` **U+016E**, index 119, verified against this package's own byte-for-byte port of DALOS_Crypto's `CharacterMatrix.go`. Three glyphs were wrong before this one and a codepoint assertion would have passed for every one of them, so the test now asserts MEMBERSHIP AND INDEX against the charset instead of a number typed into a test. `❖` and `✦` are deliberately absent from the DALOS set and pinned that way — they are typographic unit marks, never part of a DALOS name, so only Unity's glyph had to be DALOS-valid. Unity's colour is unchanged and remains a recorded decision, not a brand constant.
 
 **v1.10.0** — Two features. **Unity is now visible on every key**: the Blockchain Accounts balance toggle offered `Stoa | UrStoa`, so Unity held on any key other than the payment key of the selected Ouronet account was invisible — that one key is what wrap/unwrap move, and the codex is the only surface that enumerates every key you own. Unity reads `(stoa-ns.UNITY.get-balance "<addr>")` `try`-wrapped (the real `get-balance` is a bare `with-read`, so an account with no row RAISES rather than returning `0.0` — the common case), once per chain across all ten, summed per key, with a fleet-wide total answering "how much Unity do I hold, anywhere". Rendered `Ụ` (U+1EE4, the explorer's own codepoint — not the U+1E72 it is easy to mistake for) in `#22d3ee`; the balance control, binary by construction, is now N always-visible independently-tappable segments. BEHAVIOUR CHANGE: **a chain that did not answer is no longer counted as zero.** Each per-key column now carries `ok`/`empty`/`unknown` per chain. The `coin` column previously could not distinguish them in three silent ways — the ten reads were a `Promise.all`, so one chain throwing blanked the column for every address; the in-Pact `try` returns `{balance:0, exists:false}`, the same shape as "account absent here", so any per-account failure wore it; and a short response gave `total += 0`. Now the fan-out is `Promise.allSettled`, an unknown chain is never summed, totals disclose coverage ("across 9 of 10 chains"), an unknown cell reads `?` not `0.0`, and "Empty" means every chain answered and none had a row. Second feature below.
 
@@ -233,7 +235,7 @@ release).
 | --- | --- |
 | `@ancientpantheon/codex-core` | `0.7.0` |
 | `@ancientpantheon/codex-ui` | `0.12.0` |
-| `@ancientpantheon/codex-ouronet` | `1.3.0` |
+| `@ancientpantheon/codex-ouronet` | `1.3.1` |
 | `@ancientpantheon/codex-arweave` | `0.9.3` |
 | `@ancientpantheon/arweave-core` | `0.5.0` |
 <!-- END member-versions -->

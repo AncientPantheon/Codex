@@ -12,7 +12,8 @@
  *    they are now"), so "three segments" and "two segments" are both
  *    load-bearing, not incidental.
  *
- *  • D1 — Unity's glyph is `Ụ` U+1EE4 (NOT `Ṳ` U+1E72, which the consumer has
+ *  • D1 — Unity's glyph must EXIST IN DALOS|CHARSET (owner ruling): `Ů` U+016E,
+ *    index 119. Not `Ụ` U+1EE4 (what 1.10.0 shipped) nor `Ṳ` U+1E72 (which the consumer has
  *    in three places including a green test) and its colour is `#22d3ee` (NOT
  *    `#4eb3e8`, screenshot-sampled, nor `#8c6329`, the emblem's photographed
  *    gold). Both are asserted by codepoint/hex so a future paste of the wrong
@@ -37,6 +38,12 @@ import { CodexProvider } from "@ancientpantheon/codex-ouronet/provider";
 import { MemoryCodexAdapter } from "@ancientpantheon/codex-ouronet/adapters";
 import { useCodex, useStoaChainSeeds } from "@ancientpantheon/codex-ouronet/hooks";
 import { ChainwebPanel, StoaAccountsTab } from "@ancientpantheon/codex-ouronet/ui";
+// The DALOS 256-glyph set itself — this package's byte-for-byte port of
+// DALOS_Crypto's CharacterMatrix.go. Asserted AGAINST rather than restated,
+// so the owner's "Unity's mark must exist in DALOS|CHARSET" rule is checked
+// at its source and a charset change fails here.
+import { DALOS_GLYPHS, isDalosGlyph } from "../src/ui/internal/dalosGlyphs.js";
+import { BALANCE_EMBLEM } from "../src/ui/tabs/StoaAccountsTab.js";
 import type { IStoaChainSeed } from "@ancientpantheon/codex-ouronet/types";
 import { CodexUiRoot } from "@ancientpantheon/codex-ui/ui";
 
@@ -267,20 +274,55 @@ describe("Unity balance column — D4: the tab's own inline balance pill offers 
 
 /* ─────────────── D1 — the glyph and the colour ─────────────── */
 
-describe("Unity balance column — D1: the emblem is U+1EE4 in #22d3ee", () => {
-  it("renders Unity's glyph as codepoint 0x1EE4, NOT U+1E72", async () => {
+describe("Unity balance column — D1: the emblem is a DALOS|CHARSET glyph in #22d3ee", () => {
+  /**
+   * ASSERT MEMBERSHIP AND INDEX, NOT A CODEPOINT.
+   *
+   * Three glyphs were wrong before this one, and a codepoint assertion would
+   * have passed for every one of them:
+   *   `Ṳ` U+1E72 — the consumer's value; not the explorer's mark at all, and
+   *                pinned green in its repo for weeks by exactly such a test.
+   *   `Ụ` U+1EE4 — the explorer's mark, and what codex 1.10.0 SHIPPED.
+   *                Correct against the explorer, ABSENT from DALOS|CHARSET.
+   *   `Ů` U+016E — index 119 of the DALOS set. The owner's ruling: Unity's
+   *                mark must exist in `DALOS|CHARSET`, because that 256-glyph
+   *                set is what every on-chain Ouronet name is built from, so a
+   *                mark outside it can never be written on chain beside the
+   *                asset it marks.
+   *
+   * So the assertion is against `dalosGlyphs.ts` — this package's
+   * byte-for-byte port of DALOS_Crypto's `CharacterMatrix.go` — rather than
+   * against a number typed into a test. A charset change now fails here
+   * instead of silently swapping the mark, and a wrong glyph cannot pass by
+   * being spelled confidently.
+   */
+  it("renders a glyph that EXISTS IN DALOS|CHARSET, at its canonical index", async () => {
     unityReader({ "0": 1 });
     await renderUnityTab();
     const emblem = await screen.findByTestId("unity-emblem");
     const glyph = emblem.textContent ?? "";
-    // Regression this catches: someone pasting the consumer app's `Ṳ`
-    // (U+1E72 — it has that in three places, including a test asserting
-    // it) over the authoritative `Ụ` (U+1EE4, the explorer's own
-    // `String.fromCodePoint(0x1ee4)`). The two are visually near-identical
-    // at 12px, so only a codepoint assertion can tell them apart.
     expect(glyph).toHaveLength(1);
-    expect(glyph.codePointAt(0)).toBe(0x1ee4);
+    // The constraint itself, not a restatement of the answer.
+    expect(isDalosGlyph(glyph)).toBe(true);
+    expect(DALOS_GLYPHS.indexOf(glyph)).toBe(119);
+    // The two values that are NOT in the set, named so a regression to either
+    // fails with the reason rather than a bare codepoint mismatch.
+    expect(isDalosGlyph(String.fromCodePoint(0x1ee4))).toBe(false);
+    expect(isDalosGlyph(String.fromCodePoint(0x1e72))).toBe(false);
+    expect(glyph).not.toBe(String.fromCodePoint(0x1ee4));
     expect(glyph).not.toBe(String.fromCodePoint(0x1e72));
+  });
+
+  it("leaves ❖ and ✦ OUTSIDE the DALOS set on purpose — they must not be 'fixed' by analogy", () => {
+    // Explicit request from the consumer, and correct: U+2756 and U+2726 are
+    // typographic UNIT MARKS, never part of a DALOS name. Only Unity's glyph
+    // had to be DALOS-valid, because only it is written on chain beside the
+    // asset. Pinned so the next reader who discovers the charset rule does not
+    // "complete" it across all three emblems.
+    expect(isDalosGlyph("❖")).toBe(false);
+    expect(isDalosGlyph("✦")).toBe(false);
+    expect(BALANCE_EMBLEM.stoa.glyph).toBe("❖");
+    expect(BALANCE_EMBLEM.urstoa.glyph).toBe("✦");
   });
 
   it("colours Unity #22d3ee — not #4eb3e8 (screenshot-sampled) and not #8c6329 (the photographed-gold EMBLEM colour)", async () => {
