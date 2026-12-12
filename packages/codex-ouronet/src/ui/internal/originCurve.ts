@@ -10,19 +10,21 @@
  */
 
 import type { IOuroAccount, OuronetOriginCurve } from "../../types/entities.js";
-
-/** APOLLO address prefixes: ₱. standard, Π. smart. */
-const APOLLO_PREFIXES = ["₱.", "Π."] as const;
-/** DALOS Genesis address prefixes: Ѻ. standard, Σ. smart. */
-const DALOS_PREFIXES = ["Ѻ.", "Σ."] as const;
+// Imported by DIRECT path, never through a barrel: `accounts/ouronetAddress.js`
+// is a leaf (its only import is a type), and routing this through an index that
+// re-exports the UI layer would close a cycle back onto this file.
+import {
+  APOLLO_ADDRESS_PREFIXES,
+  DALOS_ADDRESS_PREFIXES,
+} from "../../accounts/ouronetAddress.js";
 
 export function detectOriginCurve(account: IOuroAccount): OuronetOriginCurve {
   if (account.originCurve === "apollo" || account.originCurve === "dalos") {
     return account.originCurve;
   }
   const addr = account.address ?? "";
-  if (APOLLO_PREFIXES.some((p) => addr.startsWith(p))) return "apollo";
-  if (DALOS_PREFIXES.some((p) => addr.startsWith(p))) return "dalos";
+  if (APOLLO_ADDRESS_PREFIXES.some((p) => addr.startsWith(p))) return "apollo";
+  if (DALOS_ADDRESS_PREFIXES.some((p) => addr.startsWith(p))) return "dalos";
   return "dalos";
 }
 

@@ -32,6 +32,7 @@ export type {
   LogoutConfirmationOutcome,
   KickstartArgs,
   KickstartResult,
+  AddObservationalOuroAccountArgs,
   UnsignedPactTx,
 } from "./store.js";
 

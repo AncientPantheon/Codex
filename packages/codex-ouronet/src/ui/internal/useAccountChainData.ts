@@ -34,9 +34,9 @@ import { getAccountSelectorDataLive } from "../../zbom/ouroSelectorReads.js";
 import type { AccountSelectorData } from "@ouronet/ouronet-core/interactions/ouroTypes";
 import { codexClock } from "../../zbom/debouncer/codexClock.js";
 import { usePostTxRefresh } from "../../zbom/toast/usePostTxRefresh.js";
+import { DALOS_ADDRESS_PREFIXES } from "../../accounts/ouronetAddress.js";
 
-const DALOS_PREFIXES = ["Ѻ.", "Σ."];
-const isDalos = (addr: string) => DALOS_PREFIXES.some((p) => addr.startsWith(p));
+const isDalos = (addr: string) => DALOS_ADDRESS_PREFIXES.some((p) => addr.startsWith(p));
 
 /** The on-chain read functions this layer references (for the read-deps drawer). */
 export const CODEX_CHAIN_READ_FUNCTIONS = [

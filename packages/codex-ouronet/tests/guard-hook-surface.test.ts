@@ -107,13 +107,23 @@ const EXPECTED_ADDRESS_BOOK_CHAIN_EXPORTS = [
 // address-book-chain set is: a deliberate, additive widening, not a leak.
 const EXPECTED_STRUCTURAL_UPGRADE_EXPORTS = ["useNeedsStructuralUpgrade"] as const;
 
+// `useAccountControl` (observational-ouronet-accounts T9 / design D3) — the
+// React form of `describeAccountControl`, and the SECOND codex-ouronet-LOCAL
+// hook, allow-listed exactly as `useNeedsStructuralUpgrade` above was. It
+// wraps a codex-ouronet-owned value that reaches @stoachain's guard analysis,
+// so it cannot live in codex-ui without inverting the core <- ui <- ouronet
+// direction. Its `AccountControl` / `AccountControlCodexKeys` type companions
+// erase, so only the one function name lands on the runtime surface.
+const EXPECTED_ACCOUNT_CONTROL_EXPORTS = ["useAccountControl"] as const;
+
 // The full allow-list of RUNTIME (value) exports the widened `/hooks` barrel is
 // contracted to expose: the 16 hook functions PLUS the address-book-chain set
-// PLUS the structural-upgrade hook.
+// PLUS the structural-upgrade hook PLUS the account-control hook.
 const EXPECTED_RUNTIME_EXPORTS = [
   ...EXPECTED_HOOK_FUNCTIONS,
   ...EXPECTED_ADDRESS_BOOK_CHAIN_EXPORTS,
   ...EXPECTED_STRUCTURAL_UPGRADE_EXPORTS,
+  ...EXPECTED_ACCOUNT_CONTROL_EXPORTS,
 ] as const;
 
 describe("hooks barrel — forward lock (every named hook function present)", () => {

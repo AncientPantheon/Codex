@@ -214,10 +214,17 @@ export interface SnapshotShapeNormalizer {
  * `types/entities.ts`'s `resolveOuroAccountLedger` — defined once, shared
  * with `LocalStorageCodexAdapter`'s read-time fallback. The legacy field is
  * never cleared.
+ *
+ * IT NOW ADOPTS A SECOND LEGACY NAME: `IOuroAccount.isObserved` ->
+ * `isObservational` (design D2). `normalizeLegacyOuroAccounts` is the ONLY
+ * thing standing between a consumer-written `isObserved` row and this codex
+ * treating a keyless, added-by-address account as one of the user's own — so
+ * do not narrow this pass to the ledger rename on the strength of its name.
+ * Both legacy keys are retained verbatim (skip-not-drop).
  */
 const legacyOuroLedgerNormalizer: SnapshotShapeNormalizer = {
   description:
-    "IOuroAccount.kadenaLedger -> stoaChainLedger (dd485a5 rename, no schemaVersion required)",
+    "IOuroAccount.kadenaLedger -> stoaChainLedger (dd485a5 rename) + isObserved -> isObservational (design D2), no schemaVersion required",
   normalize: (snap) => {
     const { accounts, changed } = normalizeLegacyOuroAccounts(
       snap.ouroAccounts ?? []

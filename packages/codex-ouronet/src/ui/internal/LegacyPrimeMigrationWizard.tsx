@@ -281,6 +281,7 @@ import type { GuardKeyResolution } from "../../guards/resolveGuardKeys.js";
 import { useCodexStoreOptional } from "../../provider/index.js";
 import type { CodexStoreState } from "../../state/store.js";
 import type { IOuroAccount, IStoaChainSeed, IPureKeypair, IArweaveSeed, OuroOriginSeedTab } from "../../types/entities.js";
+import { isObservationalAccount } from "../../types/entities.js";
 import { normalizeSeedType } from "./keySource.js";
 import {
   // `resolveArweaveMatchSeedId` is deliberately NOT imported any more — the
@@ -875,8 +876,8 @@ interface ExistingAccountCandidate {
  * (`hasKnownWords && originSeedTab === "write-seed"`); an account with no
  * recorded words still appears, unrecommended, via `hasKnownWords: false`.
  *
- * Two conditions remain real EXCLUSIONS (never shown at all, regardless of
- * word origin):
+ * THREE conditions remain real EXCLUSIONS (never shown at all, regardless
+ * of word origin):
  *   1. `!account.isSmart` — "Smart ouronet accounts have no place in the
  *      list" (owner, verbatim). Only STANDARD accounts qualify; a Smart
  *      account is a distinct identity derived from/governed by its
@@ -890,8 +891,30 @@ interface ExistingAccountCandidate {
  *      `detectOriginCurve`'s existing address-prefix-sniffing fallback
  *      (`originCurve.ts`) for accounts that predate the `originCurve`
  *      stamp — not a second implementation of that detection.
+ *   3. `!isObservationalAccount(account)` (design H4, D5) — an account
+ *      added by ADDRESS has no derivation and `secret: ""`, so it can
+ *      never be a Prime Ouronet Account: there is nothing to decrypt, no
+ *      words to recover, and no ownership it can prove. Listing one was
+ *      not merely useless, it was actively false — `probeWithPassword`
+ *      below decrypts EVERY candidate unconditionally, `smartDecrypt("")`
+ *      throws `CorruptEnvelopeError`, and `classifyDecryptError` turned
+ *      that into "This account's stored secret is corrupted/malformed" on
+ *      the row (`No known words · corrupted secret`), with a full
+ *      PBKDF2-600k burned per observational row to produce the claim, and
+ *      `runFinalize` dead-ending the selection in a `"wrong"`-password
+ *      re-prompt no password can satisfy. Same exclusion, same reason, as
+ *      the three seed/encryption pickers H6 covers
+ *      (`CreateStoaChainSeedModal`'s `isStoicEligible`, `ArweaveSeedsArea`,
+ *      `ForeignChainsWiring`) — and like those it CANNOT be folded into
+ *      the word-origin test above, which is deliberately permissive:
+ *      `originSeedTab === undefined` now LISTS an account (the T6 owner
+ *      correction), which is exactly how a flagless, derivation-less row
+ *      walked in. Note this is the `isObservational`/`isObserved` flag,
+ *      NOT the APOLLO curve that exclusion 2 informally calls
+ *      "observational" (design D6c) — two different properties that share
+ *      a word, both excluded here for their own reasons.
  *
- * Returns every account in `allAccounts` meeting both, EXCEPT the one
+ * Returns every account in `allAccounts` meeting all three, EXCEPT the one
  * matching `currentAccountId`.
  */
 function computeExistingAccountCandidates(
@@ -903,6 +926,7 @@ function computeExistingAccountCandidates(
     if (account.id === currentAccountId) continue;
     if (account.isSmart) continue;
     if (isExperimentalAccount(account)) continue;
+    if (isObservationalAccount(account)) continue;
     const hasKnownWords = account.originSeedTab !== undefined;
     candidates.push({
       account,

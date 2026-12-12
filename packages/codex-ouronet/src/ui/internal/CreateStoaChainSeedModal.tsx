@@ -61,6 +61,7 @@ import {
   MAX_SEED_WORD_GLYPHS,
 } from "../../wallet/stoaDalosKeygen.js";
 import type { IStoaChainSeed, IOuroAccount, OuroOriginMode, SeedType, WalletAccount } from "../../types/entities.js";
+import { isObservationalAccount } from "../../types/entities.js";
 
 type Mode = "generate" | "restore";
 
@@ -114,9 +115,19 @@ const SEED_TYPE_OPTIONS: { value: SeedType; label: string; words: 12 | 24 | 0; c
  * testing those here wasn't warranted for this handoff — flagged as a
  * clearly-scoped follow-up rather than silently mis-deriving a key for an
  * untested path.
+ *
+ * OBSERVATIONAL accounts are excluded EXPLICITLY (design H6), and that
+ * exclusion cannot be folded into the `originMode` test: an account added by
+ * address has no `originMode` at all, so the `?? "seedWords"` default reads
+ * it as "has words" and this picker offered it — then the selection handler
+ * ran `smartDecrypt(account.secret, …)` on `""` and failed with a corruption
+ * error. The default itself stays exactly as it is: it is correct for a
+ * genuine pre-stamp account, whose secret really does hold words, and
+ * changing it would drop real accounts out of this picker.
  */
 function isStoicEligible(account: IOuroAccount): boolean {
   return (
+    !isObservationalAccount(account) &&
     detectOriginCurve(account) === "dalos" &&
     (account.originMode ?? "seedWords") === "seedWords"
   );

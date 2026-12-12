@@ -13,6 +13,12 @@ export {
   useMasterPatronAccount,
   useSettledMasterAccountId,
 } from "./useMasterPatronAccount.js";
+// The patron-eligibility filter for ONE slot. Exported beside the resolver it
+// wraps because a consumer wiring its own patron zone needs it exactly as much
+// as the nine CFM modals did: the Prime and Resident slots pay the IGNIS, and
+// an account added by address may only fill them when this codex holds its
+// payment key (design H3).
+export { useEligiblePatronAccount } from "./useEligiblePatronAccount.js";
 export { usePatronAutoSelect } from "./usePatronAutoSelect.js";
 export type {
   PatronAutoSelectOptions,

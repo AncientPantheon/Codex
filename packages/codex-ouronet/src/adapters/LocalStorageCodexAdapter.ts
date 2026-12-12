@@ -502,7 +502,12 @@ export class LocalStorageCodexAdapter implements CodexAdapter {
     return seeds;
   }
 
-  /** Load ouro accounts with the legacy payment-key field name mapped.
+  /** Load ouro accounts with BOTH legacy field names mapped — the payment key
+   *  (`kadenaLedger` -> `stoaChainLedger`) and the observational flag
+   *  (`isObserved` -> `isObservational`, design D2). The second matters as
+   *  much as the first: without it a consumer-written keyless row loads as one
+   *  of the user's own accounts. Both legacy keys are retained verbatim.
+   *
    *
    *  `dd485a5` ("refactor!: rename Kadena → StoaChain across the Codex
    *  (v0.2.0, breaking)") renamed `IOuroAccount.kadenaLedger` →

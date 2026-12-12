@@ -22,6 +22,7 @@ import { getIgnisBalance } from "../debouncer/monitoredReads.js";
 import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
 import { useWallet, useUiSetting } from "./seam.js";
 import { useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
+import { isPatronEligible } from "../patron/usePatronAutoSelect.js";
 import type { IOuroAccount } from "../../types/entities.js";
 import { OURONET_CODEX_MASTER, masterOuronetAccountName } from "@ancientpantheon/codex-core";
 
@@ -165,6 +166,18 @@ interface PatronSelectorProps {
   codexAccounts: IOuroAccount[];
   selectedCustomAccount: IOuroAccount | null;
   onSelectCustomAccount: (account: IOuroAccount) => void;
+  /**
+   * The slots this codex cannot pay with — each held by an account added by
+   * address whose payment key is not in the codex (design H3). The toggle was
+   * rendered from the static `MODES` array, so Prime and Resident were offered
+   * UNCONDITIONALLY: the owner could pick a patron the zone would then show as
+   * "—" and the modal would refuse to hand over, with nothing saying why.
+   *
+   * A slot holding NO account is not listed here — an empty Resident slot has
+   * always been clickable and resolves to "—", and narrowing that is a
+   * behaviour change this fix has no business making.
+   */
+  unpayableModes: ReadonlySet<"prime" | "resident">;
 }
 
 function PatronSelector({
@@ -173,6 +186,7 @@ function PatronSelector({
   codexAccounts,
   selectedCustomAccount,
   onSelectCustomAccount,
+  unpayableModes,
 }: PatronSelectorProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -188,8 +202,19 @@ function PatronSelector({
 
   const settledMasterAccountId = useSettledMasterAccountId();
 
-  // Exclude unactivated accounts from Custom dropdown
-  const activeAccounts = codexAccounts.filter((a) => a.isActive !== false);
+  // Exclude unactivated accounts from Custom dropdown — and any account this
+  // codex cannot pay with. `isActive` was this list's ONLY filter, so of the
+  // three patron pools it was the most exposed: not even the accidental guard
+  // check in the hook's wealthiest pool reaches here, and this dropdown is
+  // where the owner picks the account that pays for a mainnet transaction by
+  // hand. `isPatronEligible` owns the rule (see its doc comment); seed-derived
+  // accounts are deliberately unaffected.
+  const { kadena: kadenaSeeds, pureKeypairs } = useWallet();
+  const activeAccounts = codexAccounts.filter(
+    (a) =>
+      a.isActive !== false &&
+      isPatronEligible(a, { kadenaSeeds, pureKeypairs }),
+  );
 
   const getDisplayName = (a: IOuroAccount) =>
     patronDisplayName(codexAccounts, a, settledMasterAccountId);
@@ -358,15 +383,24 @@ function PatronSelector({
         {MODES.map((m, idx) => {
           const active = patronMode === m.key;
           const isLast = idx === MODES.length - 1;
+          const unpayable =
+            m.key !== "custom" && unpayableModes.has(m.key);
           return (
             <button
               key={m.key}
-              onClick={() => onPatronModeChange(m.key)}
+              onClick={unpayable ? undefined : () => onPatronModeChange(m.key)}
+              disabled={unpayable}
+              title={
+                unpayable
+                  ? "This account was added by address and this codex does not hold its payment key, so it cannot pay the IGNIS fee."
+                  : undefined
+              }
               className="flex-1 py-1.5 text-xs font-bold transition-colors"
               style={{
                 backgroundColor: active ? "#ceac5f" : "#0a0a0a",
-                color: active ? "#0a0a0a" : "#888",
+                color: active ? "#0a0a0a" : unpayable ? "#3a3a3a" : "#888",
                 borderRight: isLast ? "none" : "1px solid #262626",
+                cursor: unpayable ? "not-allowed" : "pointer",
               }}
             >
               {m.label}
@@ -517,14 +551,22 @@ export function PatronZonePattern2({
   autoSelectBestPatron = true,
 }: PatronZonePattern2Props) {
   // Auto-select patron with highest IGNIS balance + keys in codex
-  const { kadena: kadenaSeeds, stoaChainAccounts } = useWallet();
+  const { kadena: kadenaSeeds, stoaChainAccounts, pureKeypairs } = useWallet();
   const [autoSelected, setAutoSelected] = useState(false);
   useEffect(() => {
     if (!autoSelectBestPatron || autoSelected) return;
     if (!primeAccount) { setAutoSelected(true); return; }
 
-    // Only standard, activated accounts
-    const eligible = codexAccounts.filter(a => !a.isSmart && a.isActive !== false);
+    // Only standard, activated accounts this codex can actually pay with.
+    // Duplicate of `usePatronAutoSelect`'s pool rule, so it carries the same
+    // payment-key requirement for accounts added by address — `isPatronEligible`
+    // owns the rule rather than it being re-expressed here.
+    const eligible = codexAccounts.filter(
+      a =>
+        !a.isSmart &&
+        a.isActive !== false &&
+        isPatronEligible(a, { kadenaSeeds, pureKeypairs }),
+    );
 
     // Single account → select directly, no mapping needed
     if (eligible.length <= 1) {
@@ -536,7 +578,13 @@ export function PatronZonePattern2({
     let aborted = false;
     (async () => {
       try {
-        const codexPubs = buildCodexPubSet(kadenaSeeds, stoaChainAccounts);
+        // ALL THREE ARGUMENTS. The third slot is pure keypairs; this call
+        // omitted it, so an account whose guard is satisfiable only by a pure
+        // keypair was reported unreachable and the pool handed the patron slot
+        // to a poorer account. Same under-selection `accounts/accountControl.ts`
+        // documents, and the hook's own copy (`usePatronAutoSelect.ts:227`)
+        // always passed all three.
+        const codexPubs = buildCodexPubSet(kadenaSeeds, stoaChainAccounts, pureKeypairs);
 
         // Fetch IGNIS for all eligible accounts in parallel
         const balances = await Promise.all(
@@ -585,12 +633,37 @@ export function PatronZonePattern2({
     return () => { aborted = true; };
   }, [autoSelectBestPatron, autoSelected, primeAccount?.address, codexAccounts.length]);
 
-  // Internal computed values
+  // Internal computed values.
+  //
+  // Both named slots go through `isPatronEligible` (design H3): an account
+  // added by address fills the slot that PAYS only when this codex holds its
+  // payment key. The zone is filtered as well as the nine modals' own
+  // `patronAccount` because this is the surface that NAMES the payer — a
+  // rectangle reading "PATRON: WatchedAccount" over a modal that hands over
+  // nothing is the same contradiction read from the other side. Seed-derived
+  // accounts are unaffected; the Custom slot needs no filter, its dropdown
+  // already offers only eligible accounts.
+  const patronEligibilityKeys = { kadenaSeeds, pureKeypairs };
+  const eligiblePrimeAccount = isPatronEligible(primeAccount, patronEligibilityKeys)
+    ? primeAccount
+    : null;
+  const eligibleResidentAccount = isPatronEligible(
+    residentAccount,
+    patronEligibilityKeys,
+  )
+    ? residentAccount
+    : null;
+  /** A slot is only "unpayable" when it HOLDS an account that cannot pay —
+   *  an empty slot is left exactly as clickable as it has always been. */
+  const unpayableModes = new Set<"prime" | "resident">();
+  if (primeAccount && !eligiblePrimeAccount) unpayableModes.add("prime");
+  if (residentAccount && !eligibleResidentAccount) unpayableModes.add("resident");
+
   const patronAccount =
     patronMode === "prime"
-      ? primeAccount
+      ? eligiblePrimeAccount
       : patronMode === "resident"
-      ? residentAccount
+      ? eligibleResidentAccount
       : selectedCustomAccount;
 
   const patronAddress = patronAccount?.address ?? null;
@@ -670,6 +743,7 @@ export function PatronZonePattern2({
         codexAccounts={codexAccounts}
         selectedCustomAccount={selectedCustomAccount}
         onSelectCustomAccount={onSelectCustomAccount}
+        unpayableModes={unpayableModes}
       />
 
       {/* Parts B + C — address rect + autonomic input (joined) */}

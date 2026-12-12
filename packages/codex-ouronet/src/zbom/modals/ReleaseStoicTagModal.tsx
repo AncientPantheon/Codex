@@ -32,6 +32,7 @@ import { ZbomModalFrame } from "../ui/ZbomModalFrame.js";
 import { InfoTooltip } from "../ui/InfoTooltip.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
 import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
+import { useEligiblePatronAccount } from "../patron/useEligiblePatronAccount.js";
 import { txPending } from "../toast/toastManager.js";
 import { Unlink, Loader2 } from "lucide-react";
 import { getIgnisBalance, getStoaChainAccountGuard } from "../debouncer/monitoredReads.js";
@@ -144,11 +145,19 @@ export default function ReleaseStoicTagModal({
   // signing keys below. See `useMasterPatronAccount` for the full argument.
   const primeAccount = useMasterPatronAccount(accounts);
   const settledMasterAccountId = useSettledMasterAccountId();
+  // The patron PAYS THE IGNIS and contributes the SIGNING KEYS, so both slots
+  // are taken through `useEligiblePatronAccount`: an account added by address
+  // is handed over only when this codex holds its PAYMENT key (design H3,
+  // acceptance criterion 7). `primeAccount` itself stays whole — the display
+  // and naming reads below ask a different question. Seed-derived accounts are
+  // deliberately unaffected; see `isPatronEligible`.
+  const eligiblePrimeAccount = useEligiblePatronAccount(primeAccount);
+  const eligibleResidentAccount = useEligiblePatronAccount(account);
   const patronAccount = useMemo<IOuroAccount | null>(() => {
-    if (patronMode === "prime")    return primeAccount;
-    if (patronMode === "resident") return account;
-    return selectedCustomAccount ?? primeAccount;
-  }, [patronMode, selectedCustomAccount, primeAccount, account]);
+    if (patronMode === "prime")    return eligiblePrimeAccount;
+    if (patronMode === "resident") return eligibleResidentAccount;
+    return selectedCustomAccount ?? eligiblePrimeAccount;
+  }, [patronMode, selectedCustomAccount, eligiblePrimeAccount, eligibleResidentAccount]);
 
   const displayAccountName = (acc: IOuroAccount | null | undefined): string => {
     if (!acc) return "—";

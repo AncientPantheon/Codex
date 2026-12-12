@@ -25,8 +25,23 @@
  * ## The rule is `resolveMasterOuronetAccount`, not a new one
  *
  * codex-core's resolver is reused rather than re-expressed: settled
- * `codexMasterSeed.ouroAccountId` → `isPrime` → position 0. A dangling id
- * falls through, a falsy id counts as NOT SETTLED, and there is NO SEAL GATE —
+ * `codexMasterSeed.ouroAccountId` → `isPrime` → first NON-OBSERVATIONAL
+ * account → first account of any kind. (The observational step is hazard H2 —
+ * see `masterOuronetAccount.ts`'s "Why the fallback skips observational
+ * accounts": an account added BY ADDRESS must never become the master by
+ * sorting first, because the master is what pays and signs. An EXPLICIT
+ * `isPrime` on such a row is still honoured — that is a deliberate user act —
+ * and an all-observational codex still resolves its first account rather than
+ * `null`, so a watch-only codex keeps an anchor.)
+ *
+ * WHAT THIS HOOK RETURNS IS NOT NECESSARILY AN ELIGIBLE PAYER. It answers
+ * "which account is the master", and its result is consumed for NAMING as
+ * much as for paying (`masterOuronetAccountName` in all nine modals,
+ * `DualApiPanel`, `OuronetAccountsTab`). Use `useEligiblePatronAccount` for
+ * the patron slot: returning `null` from here would un-NAME the master rather
+ * than un-elect it as payer.
+ *
+ * A dangling id falls through, a falsy id counts as NOT SETTLED, and there is NO SEAL GATE —
  * "which account is the master" has to answer on an unsealed codex too. The
  * position-0 last resort is what keeps a codex that never migrated behaving
  * exactly as it does today.

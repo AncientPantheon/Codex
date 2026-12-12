@@ -253,7 +253,12 @@ describe("parity: ouronetAccountLock ⇔ deleteOuroAccount", () => {
     });
     const verdict = await verdictOf(() => store.getState().actions.deleteOuroAccount(id));
     const survived = store.getState().ouroAccounts.some((a) => a.id === id);
-    return { lock, verdict, survived };
+    // Every id STILL in the codex. Additive: a refusal has to leave the whole
+    // slice alone, and a successful delete has to take exactly ONE row — a
+    // rule that only became assertable once a codex could hold two KINDS of
+    // account (see the observational cases below).
+    const remaining = store.getState().ouroAccounts.map((a) => a.id);
+    return { lock, verdict, survived, remaining };
   }
 
   it("CodexPrime: locked, and the store refuses", async () => {
@@ -321,6 +326,81 @@ describe("parity: ouronetAccountLock ⇔ deleteOuroAccount", () => {
     expect(STORE_ERROR_FOR_REASON["settled-master-account"]).toBe("CodexPrimeProtectedError");
     expectParity(lock, verdict);
     expect(survived).toBe(true);
+  });
+
+  // ── the new KIND: an account added by address ────────────────────────────
+  //
+  // `docs/work/observational-ouronet-accounts/design.md` D1 put observational
+  // accounts in `ouroAccounts` as a FLAG, so every predicate and every store
+  // refusal in this file now sees keyless rows. The design's first rule is
+  // that nothing is gated on PROVENANCE — only on capability — so the three
+  // cases below say exactly which of them the lock layer may notice.
+  //
+  // The one that must stay OPEN is the plain row: a user who observes an
+  // account must be able to stop observing it. H5 is on record for the
+  // opposite failure (an observational first-add auto-primed itself and
+  // became undeletable "with no UI path out"), and the fix for H5 lives in
+  // `addOuroAccount`, not here — so a later "protect keyless rows" instinct
+  // applied to `ouronetAccountLock` would re-create exactly the trap H5
+  // closed, on both sides at once and with both sides agreeing.
+
+  it("an observational account: not locked, and the store deletes it", async () => {
+    const { lock, verdict, survived, remaining } = await run(
+      [ouro("watched", { isObservational: true }), ouro("mine")],
+      "watched",
+    );
+    expect(lock).toBeNull();
+    expectParity(lock, verdict);
+    expect(survived).toBe(false);
+    // And ONLY that row: the seed-derived sibling stays, so a delete keyed
+    // off the flag (or off the address the two kinds share a column in)
+    // cannot take key material with it.
+    expect(remaining).toEqual(["mine"]);
+  });
+
+  // The STATE H5 PREVENTS BY ACCIDENT, reached DELIBERATELY. `isPrime` is a
+  // user act and outranks the observational exclusion everywhere (H2's
+  // carve-out), so it is still reachable — and when it is reached, the
+  // refusal and the medallion must agree exactly as they do for a
+  // seed-derived prime. Nothing about this row's keylessness may soften it:
+  // the codex names it as its CodexPrime.
+  it("an observational account carrying an explicit isPrime: locked, and the store refuses", async () => {
+    const { lock, verdict, survived } = await run(
+      [ouro("watched-prime", { isObservational: true, isPrime: true })],
+      "watched-prime",
+    );
+    expect(lock?.reason).toBe("codex-prime-account");
+    expectParity(lock, verdict);
+    expect(survived).toBe(true);
+  });
+
+  // The same row as the SETTLED master — the identity refusal `isPrime` does
+  // not cover (see `state-delete-settled-master-ouro-account.test.ts`). A
+  // codex whose `codexMasterSeed.ouroAccountId` names an observational
+  // account is a codex anchored to it; deleting it would leave the settled
+  // row dangling, which is as bad keyless as keyed.
+  it("an observational account that is the SETTLED master: locked, and the store refuses", async () => {
+    const { lock, verdict, survived } = await run(
+      [ouro("settled-master", { isObservational: true }), ouro("mine")],
+      "settled-master",
+      MASTER_SEED_ROW,
+    );
+    expect(lock?.reason).toBe("settled-master-account");
+    expectParity(lock, verdict);
+    expect(survived).toBe(true);
+  });
+
+  it("a legacy `isObserved` row is treated identically — not locked, and deleted", async () => {
+    // D2: the consumer shipped the other key name and may already have
+    // persisted it. A lock layer that learned only the canonical spelling
+    // would diverge on exactly the codices already at risk.
+    const { lock, verdict, survived } = await run(
+      [ouro("watched-legacy", { isObserved: true }), ouro("mine")],
+      "watched-legacy",
+    );
+    expect(lock).toBeNull();
+    expectParity(lock, verdict);
+    expect(survived).toBe(false);
   });
 
   it("a CodexID half: locked for the UI, accepted by the store", async () => {

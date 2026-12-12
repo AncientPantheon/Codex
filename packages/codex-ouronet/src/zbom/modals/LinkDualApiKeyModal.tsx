@@ -77,7 +77,7 @@ export default function LinkDualApiKeyModal({
 }: Props) {
   const { execute } = useSignTransaction();
   const ensureCodexUnlocked = useEnsureCodexUnlocked();
-  const { kadena: kadenaSeeds, stoaChainAccounts } = useWallet();
+  const { kadena: kadenaSeeds, stoaChainAccounts, pureKeypairs } = useWallet();
 
   const [consumerLane, setConsumerLane] = useState("");
   const [stdGuard, setStdGuard] = useState<Guard>(null);
@@ -137,9 +137,16 @@ export default function LinkDualApiKeyModal({
   const effectiveSmtGuard: Guard = sameOwner ? stdGuard : smtGuard;
 
   // ── Guard analysis: which owner keys the Codex holds vs must be provided. ──
+  // ALL THREE ARGUMENTS. The third slot is the codex's PURE KEYPAIRS, and
+  // omitting it silently under-selects: an account whose guard is satisfiable
+  // only by a pure keypair is reported UNREACHABLE, so this surface asks the
+  // owner to paste a private key the codex already holds while the account row
+  // beside it badges the same guard as controllable. Same under-selection
+  // `accounts/accountControl.ts` documents at length ("THE THREE-ARGUMENT
+  // FORM"), and the shape `InternalCodexResolver.listCodexPubs` uses.
   const codexPubs = useMemo(
-    () => buildCodexPubSet(kadenaSeeds, stoaChainAccounts),
-    [kadenaSeeds, stoaChainAccounts],
+    () => buildCodexPubSet(kadenaSeeds, stoaChainAccounts, pureKeypairs),
+    [kadenaSeeds, stoaChainAccounts, pureKeypairs],
   );
   const stdAnalysis = useMemo(
     () => analyzeGuard(stdGuard, codexPubs, resolvedManualKeys),

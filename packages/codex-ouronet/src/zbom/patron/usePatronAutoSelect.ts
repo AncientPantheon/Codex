@@ -19,7 +19,11 @@
  *     instead of the Redux `useWallet()` context.
  *   - `primeAccount` comes from `useMasterPatronAccount` — the codex's Codex
  *     Ouronet Master, resolved by IDENTITY (settled
- *     `codexMasterSeed.ouroAccountId`), then `isPrime`, then position 0.
+ *     `codexMasterSeed.ouroAccountId`), then `isPrime`, then the first
+ *     NON-OBSERVATIONAL account, then the first account of any kind. The
+ *     observational step is hazard H2; the slot is then filtered for PAYMENT
+ *     capability on top of that (`isPatronEligible`), because being the
+ *     master is not the same as being able to pay.
  *
  *     THAT IS A CHANGE OF MEANING, stated outright: this hook used to resolve
  *     the slot as `accounts.find((a) => a.isPrime) ?? accounts[0]`, which
@@ -44,9 +48,55 @@ import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
 import { useCodex } from "../../hooks/index.js";
 import { useMasterPatronAccount } from "./useMasterPatronAccount.js";
 import { useActiveWallet } from "../../hooks/index.js";
+import { describeAccountControl } from "../../accounts/accountControl.js";
+import type { AccountControlCodexKeys } from "../../accounts/accountControl.js";
+import { isObservationalAccount } from "../../types/entities.js";
 import type { IOuroAccount, PatronSelectionMode } from "../../types/entities.js";
 
 export type PatronMode = "prime" | "resident" | "custom";
+
+/**
+ * May `account` be the patron — the account that PAYS THE IGNIS and whose
+ * keys are attached to the transaction as signers?
+ *
+ * One rule, and it is capability-shaped (design H3). An OBSERVATIONAL account
+ * (added by address, never derived) is eligible ONLY when this codex can
+ * actually spend from it — `describeAccountControl(...).canSpend`. An unknown
+ * or foreign payment key means NOT eligible: it is someone else's account by
+ * default. Every eligibility filter in this package asked
+ * `analyzeGuard(...).satisfied` instead, and being able to sign *for* an
+ * account is not permission to spend its money — the patron's `k:` konto
+ * guard is enforced BARE inside the module, so the mismatch surfaces as
+ * `Keyset failure (keys-all)` at submit time, after the owner has committed
+ * to a mainnet transaction. That is the same defect 1.9.1 fixed from the
+ * other end.
+ *
+ * SEED-DERIVED accounts are deliberately LEFT ALONE: one stays eligible even
+ * when this codex holds no payment key for it. The defect is identical, but
+ * gating those changes behaviour for every existing codex, so it is logged in
+ * `docs/work/backlog.md` for its own decision rather than smuggled in here
+ * (design D4/H3).
+ *
+ * This is NOT the whole eligibility test — it is the conjunct the three
+ * existing filters (`!isSmart`, `isActive !== false`) were missing. Exported
+ * because `zbom/cfm/PatronSpend.tsx` carries two of those three (the Custom
+ * dropdown and `PatronZonePattern2`'s duplicate of this hook's pool rule) and
+ * must branch on the one answer rather than re-express it.
+ *
+ * `null` answers `false`: the Prime slot is typed `IOuroAccount | null`, and
+ * "no account" is not a patron.
+ */
+export function isPatronEligible(
+  account: IOuroAccount | null | undefined,
+  keys: AccountControlCodexKeys,
+): boolean {
+  if (!account) return false;
+  // Checked BEFORE the primitive, so the overwhelmingly common codex — one
+  // with no observational accounts at all — never pays for a pub-set rebuild
+  // per account per filter pass.
+  if (!isObservationalAccount(account)) return true;
+  return describeAccountControl(account, keys).canSpend;
+}
 
 const LABELS: Record<PatronSelectionMode, string> = {
   wealthiest: "Wealthiest Patron",
@@ -127,11 +177,56 @@ export function usePatronAutoSelect(
     userOverrideRef.current = false;
   }, [selectionMode]);
 
+  /** The codex key material every eligibility answer is computed against —
+   *  memoized so {@link isPatronEligible} is not handed a fresh object on
+   *  every render. */
+  const codexKeys = useMemo<AccountControlCodexKeys>(
+    () => ({ kadenaSeeds, pureKeypairs }),
+    [kadenaSeeds, pureKeypairs],
+  );
+
+  // The Prime slot returned the resolved master UNCONDITIONALLY — the one
+  // patron path with NO eligibility test of any kind (design H3). The master
+  // can itself be an account added by address: an explicit `isPrime`, or a
+  // settled `codexMasterSeed.ouroAccountId` pointing at one. Handing that
+  // back as the patron pays nothing and signs nothing.
+  //
+  // `null` is the honest answer, and the same one the Resident slot has
+  // always been able to give, so every consumer already renders it (as "—",
+  // or as `noViablePatron`) instead of submitting. The `catch` path's reset
+  // to `"prime"` resolves through this memo too, so it inherits the check
+  // without a second copy of it.
+  const eligiblePrimeAccount = useMemo<IOuroAccount | null>(
+    () => (isPatronEligible(primeAccount, codexKeys) ? primeAccount : null),
+    [primeAccount, codexKeys],
+  );
+
+  // The Resident slot had the SAME hole, and it is the one reached by
+  // accident: the resident IS the active account, an account added by address
+  // is selectable as the active account, and `usePatronSelectionDefaults`
+  // makes `"resident"` the MOUNT-TIME default whenever `patronSelectionMode
+  // === "resident"`. No deliberate act is needed to put an account this codex
+  // cannot pay with into the slot that pays.
+  //
+  // The MODE still round-trips through the unfiltered `residentAccount` in
+  // `selectPatron` below, deliberately: the slot the user is in is a fact
+  // about their choice, while whether it yields a patron is a fact about the
+  // keys. Flattening the two would silently relabel the selection as "prime".
+  const eligibleResidentAccount = useMemo<IOuroAccount | null>(
+    () => (isPatronEligible(residentAccount, codexKeys) ? residentAccount : null),
+    [residentAccount, codexKeys],
+  );
+
   const patronAccount = useMemo<IOuroAccount | null>(() => {
-    if (patronMode === "prime") return primeAccount;
-    if (patronMode === "resident") return residentAccount;
-    return selectedCustomAccount ?? primeAccount;
-  }, [patronMode, selectedCustomAccount, primeAccount, residentAccount]);
+    if (patronMode === "prime") return eligiblePrimeAccount;
+    if (patronMode === "resident") return eligibleResidentAccount;
+    return selectedCustomAccount ?? eligiblePrimeAccount;
+  }, [
+    patronMode,
+    selectedCustomAccount,
+    eligiblePrimeAccount,
+    eligibleResidentAccount,
+  ]);
 
   const selectPatron = useCallback(
     (acc: IOuroAccount, label: string) => {
@@ -156,7 +251,8 @@ export function usePatronAutoSelect(
       try {
         const codexPubs = buildCodexPubSet(kadenaSeeds, [], pureKeypairs);
         const eligible = accounts.filter(
-          (a) => !a.isSmart && a.isActive !== false,
+          (a) =>
+            !a.isSmart && a.isActive !== false && isPatronEligible(a, codexKeys),
         );
 
         // Fetch all balances.

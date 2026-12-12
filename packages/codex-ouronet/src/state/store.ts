@@ -12,8 +12,9 @@ import type {
   IConsumerSettings,
   ICodexIdentity,
   SeedType,
+  OuronetOriginCurve,
 } from "../types/entities.js";
-import { DEFAULT_UI_SETTINGS } from "../types/entities.js";
+import { DEFAULT_UI_SETTINGS, isObservationalAccount } from "../types/entities.js";
 import type { CodexAdapter, CodexSnapshot } from "../adapters/types.js";
 import type { MasterKeyLock, CodexMasterSeed, MigrationProgress, MigrationSelection, MigrationCommitRecord, MigrationExecutionStep, MigrationPendingPlan, ForeignKeyEntry, ArweaveSeedEntry, PureKeypairEntry, RestoredCodexSnapshotFields } from "@ancientpantheon/codex-core";
 import { arweaveSeedLock, chainwebSeedLock, isMigrationSealed, ouronetAccountLock, recordFormerMasterIds, resolveMasterChainwebSeed, resolveMasterOuronetAccount, deserializeCodex, reencryptBackupSecretFields, buildSnapshotFromRestoredExport, FORMER_CODEX_PRIME_SEED } from "@ancientpantheon/codex-core";
@@ -23,6 +24,8 @@ import {
   CodexError,
   CodexLockedError,
   CodexPrimeProtectedError,
+  CodexObservationalClobberError,
+  CodexInvalidAddressError,
   CodexArweaveEncryptionProtectedError,
   CodexMasterKeyLockedError,
   CodexPrimeSeedProtectedError,
@@ -51,6 +54,11 @@ import type {
   KickstartResultV3,
 } from "../codex-identity/index.js";
 import type { IKeyset } from "../types/entities.js";
+// Imported by DIRECT path, never through a barrel: `accounts/ouronetAddress.js`
+// is a leaf (its only import is a type), and an index that re-exported the
+// account layer would pull `accountControl.ts` — and with it this very module's
+// consumers — into the store's import graph.
+import { parseObservableOuronetAccountAddress } from "../accounts/ouronetAddress.js";
 import { encryptStringV2, smartDecrypt, isEncryptedV2 } from "@stoachain/stoa-core/crypto";
 import { iterateCodexSecretRefs, rekeyCodex, resealStaleSecrets, findStaleSecrets, type RekeySkip, type ResealReport, type StaleScanReport } from "../rekey/index.js";
 import {
@@ -87,6 +95,86 @@ function bytesToHex(bytes: Uint8Array): string {
  *  `importRestoredCodex`'s three catch sites don't repeat it a fourth time. */
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The one spelling of an Ouronet account address the store compares on —
+ * trimmed and Unicode NFC-normalized, matching `parseOuronetAccountAddress`'s
+ * own canonical form (`accounts/ouronetAddress.ts`).
+ *
+ * Normalizing is load-bearing, not tidiness: an address pasted out of another
+ * app can arrive DECOMPOSED, which is byte-unequal to the stored row while
+ * naming the same account. A raw `===` would therefore let the same account in
+ * twice, which is exactly the duplicate keyless row hazard H1 exists to
+ * prevent (`docs/work/observational-ouronet-accounts/design.md`) — and a
+ * duplicate is not inert: `autoSignApolloChallenge` and `ApolloVerifyView`
+ * resolve by address and take whichever row sorts first.
+ *
+ * Defensive about non-strings because it runs over PERSISTED rows, which on a
+ * restored or legacy codex are only as well-shaped as the file they came from.
+ */
+function normalizeOuroAddress(address: string | null | undefined): string {
+  return typeof address === "string" ? address.normalize("NFC").trim() : "";
+}
+
+/**
+ * Every field of an OBSERVATIONAL (added-by-address) account that does not come
+ * from the address itself — design D6/D5.
+ *
+ * SPREAD, not written field-by-field, and typed as the `Omit` of exactly the
+ * keys the add-by-address action supplies. That is the point: `kickstartCodex`
+ * and `SpawnAccountModal.tsx` both enumerate an `IOuroAccount` literal
+ * field-by-field, so a field added to the entity is silently absent from what
+ * they build. Here, a new REQUIRED field on `IOuroAccount` breaks this constant
+ * at compile time instead.
+ *
+ * Two deliberate asymmetries, both load-bearing:
+ *
+ *  - `secret`/`backup`/`publicKey` are EMPTY STRINGS, not absent. The fields
+ *    are non-optional on the entity and nearly every reader guards with
+ *    `if (!secret)`; widening them to optional would touch every reader for no
+ *    gain (design D5).
+ *  - `isActive`, `originMode` and `parentSeedId` are ABSENT, not `false`/empty.
+ *    The chain is the authority on activation and the account-selector sync is
+ *    what fills it in; a stored `false` is a claim about the chain that this
+ *    code never made. There is likewise no derivation to describe.
+ *
+ * `isSmart` is NOT here — it is read off the address prefix (D6b), never
+ * defaulted, because `hydrate()` does not set it and a wrong answer on a `Σ.`
+ * account routes signing down the wrong authorization branch permanently.
+ */
+const OBSERVATIONAL_OURO_ACCOUNT_FIELDS: Omit<
+  IOuroAccount,
+  "id" | "version" | "name" | "address" | "isSmart" | "originCurve"
+> = {
+  guard: null,
+  stoaChainLedger: null,
+  publicKey: "",
+  secret: "",
+  backup: "",
+  isObservational: true,
+};
+
+/**
+ * The `version` a NEWLY created Ouronet account carries, per curve — the same
+ * two values `SpawnAccountModal.tsx:296` stamps (`curve === "apollo" ? "1.2" :
+ * "2"`), named here so the add-by-address flow cannot drift from the spawn
+ * flow's answer for the same curve.
+ */
+const NEW_OURO_ACCOUNT_VERSION: Record<OuronetOriginCurve, string> = {
+  dalos: "2",
+  apollo: "1.2",
+};
+
+/**
+ * The default display name for an account added by address: its own address,
+ * head-truncated. An Ouronet account is a 162-glyph string, so the full one is
+ * unreadable in every selector that renders a name — `slice(0, 16) + "…"` is
+ * the fallback `RevokeDualLinkModal.tsx:217` already uses for an unnamed
+ * account, reused verbatim so one unnamed account reads the same everywhere.
+ */
+function truncatedAddressName(address: string): string {
+  return address.length > 16 ? `${address.slice(0, 16)}…` : address;
 }
 
 /** Generate a fresh random ED25519 keypair as StoaChain-style 64-char hex strings.
@@ -370,6 +458,20 @@ export interface UnsignedPactTx {
   module: string;
   function: string;
   args: unknown[];
+}
+
+/**
+ * Arguments to {@link CodexStoreActions.addObservationalOuroAccount} — the
+ * add-by-address flow (design D6). Deliberately the ONLY two things the user
+ * supplies: everything else about the row is either read off the address
+ * (`isSmart`, `originCurve` — D6b) or deliberately blank/absent.
+ */
+export interface AddObservationalOuroAccountArgs {
+  /** The pasted account address. Validated and NFC-normalized by the action;
+   *  surrounding whitespace is fine. */
+  address: string;
+  /** Optional display label. Defaults to the address, head-truncated. */
+  name?: string;
 }
 
 export interface CodexStoreActions {
@@ -740,6 +842,27 @@ export interface CodexStoreActions {
 
   // ----- ouro accounts -----
   addOuroAccount(account: IOuroAccount): Promise<void>;
+  /** Add an account BY ADDRESS ALONE — no seed, no key material, no
+   *  derivation (design D6). The codex merely watches it.
+   *
+   *  Validates through `parseObservableOuronetAccountAddress` and throws
+   *  `CodexInvalidAddressError` (carrying that validator's own user-facing
+   *  sentence, verbatim) on anything that is not an OBSERVABLE Ouronet
+   *  address, writing nothing. That includes an APOLLO (`₱.`/`Π.`) address,
+   *  which parses but cannot be observed: the account-selector read is
+   *  filtered to DALOS prefixes, so an observed APOLLO row could never
+   *  resolve its guard or payment key and would report "still reading from
+   *  chain" forever. On success it persists THROUGH `addOuroAccount`, so the
+   *  address guard and the auto-prime/auto-activate suppression both apply —
+   *  in particular an observational add over a SEED-DERIVED address
+   *  propagates `CodexObservationalClobberError`, and re-adding an address
+   *  already observed refreshes that row in place under its existing id.
+   *
+   *  `isSmart` and `originCurve` are read off the address PREFIX (D6b);
+   *  `isActive` is left ABSENT for the account-selector sync to fill in. */
+  addObservationalOuroAccount(
+    args: AddObservationalOuroAccountArgs
+  ): Promise<void>;
   updateOuroAccount(account: IOuroAccount): Promise<void>;
   deleteOuroAccount(id: string): Promise<void>;
   /** Promote an ALREADY-correctly-derived seed+account pair to Prime
@@ -3325,19 +3448,190 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
             cleanedParentSeedId = undefined;
           }
         }
-        const isFirst = existing.length === 0;
+        /**
+         * Hazard H1 (`docs/work/observational-ouronet-accounts/design.md`):
+         * the ADDRESS-level rule, resolved before the id-based filter below.
+         *
+         * This store dedups on `id` alone, so before this it would happily
+         * hold TWO rows for one address — one of them keyless — and the two
+         * `find`-by-address call sites (`autoSignApolloChallenge.ts:66`,
+         * `ApolloVerifyView.tsx`) resolve to whichever sorts first, so a
+         * keyless twin silently breaks a proof that has real key material one
+         * row down. The consumer's own implementation had the mirror-image
+         * defect: it dedups on address and REPLACES, destroying the only copy
+         * of a seed-derived account's key material.
+         *
+         * One rule, deliberately ONE-DIRECTIONAL:
+         *
+         *   - observational over seed-derived  → refuse, typed + explained.
+         *   - seed-derived over observational  → replace the keyless row (the
+         *     user importing the key for something they were watching).
+         *   - observational over observational → refresh IN PLACE, under the
+         *     existing row's id, so nothing already pointing at it
+         *     (`activeOuroAccountId`, `codexMasterSeed.ouroAccountId`) is
+         *     orphaned by what the user experiences as a re-add.
+         */
+        const incomingObservational = isObservationalAccount(account);
+        const incomingAddress = normalizeOuroAddress(account.address);
+        const sameAddress =
+          incomingAddress.length === 0
+            ? undefined
+            : existing.find(
+                (a) =>
+                  a.id !== account.id &&
+                  normalizeOuroAddress(a.address) === incomingAddress
+              );
+        const sameAddressObservational =
+          sameAddress !== undefined && isObservationalAccount(sameAddress);
+        if (sameAddress && incomingObservational && !sameAddressObservational) {
+          throw new CodexObservationalClobberError(incomingAddress);
+        }
+        /** The existing row this add REFRESHES rather than joins. */
+        const refreshed =
+          sameAddressObservational && incomingObservational ? sameAddress : undefined;
+        /**
+         * The existing OBSERVATIONAL row this add REPLACES outright — the
+         * user importing the key for an account they were watching.
+         *
+         * Kept as the whole ROW, not just its id, because the row carries
+         * identity that must not die with it: the two codex-level pointers
+         * that may name it, and an explicit `isPrime`. The replacement is the
+         * SAME ACCOUNT (the address guard above is what establishes that), so
+         * everything that pointed at the watched row has to arrive at the
+         * seed-derived one: its `isPrime` (in `enriched` below) and the two
+         * pointers re-bound after the commit.
+         */
+        const replaced =
+          sameAddressObservational && !incomingObservational ? sameAddress : undefined;
+        const replacedId = replaced?.id;
+
+        /**
+         * Hazard H5: `isFirst` is evaluated against SEED-DERIVED accounts
+         * only, and an observational entry is never the first.
+         *
+         * `isPrime` makes the row the codex master, the patron that pays and
+         * signs, AND undeletable — `ouronetAccountLock` refuses
+         * `isPrime === true` with no UI path out. So on an empty or freshly
+         * restored codex, observing one account used to anchor the whole codex
+         * to an account it may hold no key for. An EXPLICIT `isPrime` is still
+         * honoured below (hazard H2's rule — that is a deliberate user act),
+         * as is the `isPrime` of a row being refreshed in place, which must
+         * not be demoted by a plain re-add of its own address.
+         */
+        const isFirst =
+          !incomingObservational && !existing.some((a) => !isObservationalAccount(a));
         const enriched: IOuroAccount = {
+          // Spread the refreshed row FIRST so an in-place refresh is
+          // skip-not-drop: fields the incoming row does not carry (chain
+          // hydration, `hasEncryptedArweaveUpload`) survive it.
+          ...refreshed,
           ...account,
-          isPrime: account.isPrime ?? isFirst,
+          id: refreshed?.id ?? account.id,
+          // An explicit `isPrime` wins, then the row being refreshed in place,
+          // then the row being REPLACED — all three are the same account, and
+          // only `isFirst` (which is positional) may be overruled. Inheriting
+          // from `replaced` is not tidiness: the replaced row is the SAME
+          // account, `isFirst` is false whenever any seed-derived account
+          // exists, and a codex that ends an import with NO `isPrime` row at
+          // all relocates its master silently (hazard H2's anchor).
+          isPrime:
+            account.isPrime ?? refreshed?.isPrime ?? replaced?.isPrime ?? isFirst,
           parentSeedId: cleanedParentSeedId,
+          // CHAIN STATE on a refresh: skip-not-drop field by field, not merely
+          // by key presence. The spread above already protects fields the
+          // incoming row omits — but an OBSERVATIONAL row always carries
+          // `guard: null` and `stoaChainLedger: null`
+          // (`OBSERVATIONAL_OURO_ACCOUNT_FIELDS`), which are the two fields
+          // that decide `canControl` and `canSpend` and have NO other source
+          // for an added-by-address account. So re-pasting the same address to
+          // relabel it used to reset both to null: the row reverted to "still
+          // reading from chain" and dropped out of all three patron pools.
+          // A non-null incoming value still wins — that is a fresher fact.
+          guard: account.guard ?? refreshed?.guard ?? null,
+          stoaChainLedger:
+            account.stoaChainLedger ?? refreshed?.stoaChainLedger ?? null,
         };
-        const next = [...existing.filter((a) => a.id !== enriched.id), enriched];
+        const next = [
+          ...existing.filter((a) => a.id !== enriched.id && a.id !== replacedId),
+          enriched,
+        ];
         set({ ouroAccounts: next });
-        // Auto-activate first account if none is selected.
-        if (get().activeOuroAccountId === null) {
+        // Auto-activate first account if none is selected — but NEVER an
+        // observational one (hazard H5): making a keyless row the active
+        // account for every surface at once is not a selection the user made.
+        if (!incomingObservational && get().activeOuroAccountId === null) {
           set({ activeOuroAccountId: enriched.id });
         }
-        await persistAndTouch((a) => a.saveOuroAccounts(next));
+        /**
+         * The REPLACE path's guard-rebind, the twin of the one the refresh
+         * path gets for free by reusing the existing row's id: a replaced row
+         * is DELETED, and the seed-derived row keeps its own new id, so every
+         * pointer that named the watched row named a row that no longer
+         * exists. `useActiveWallet` then resolved null and the header read
+         * "— none —" with the account sitting right there, holding real key
+         * material; `describeCodexMasterSeed` reported a face established
+         * against a deleted account. The auto-activate above cannot cover it,
+         * being gated on `activeOuroAccountId === null` — which is exactly
+         * what it is not when it names the row just removed.
+         */
+        let masterPointerMoved = false;
+        if (replacedId !== undefined) {
+          if (get().activeOuroAccountId === replacedId) {
+            set({ activeOuroAccountId: enriched.id });
+          }
+          const master = get().codexMasterSeed;
+          if (master?.ouroAccountId === replacedId) {
+            // Written directly rather than through `setCodexMasterSeed`,
+            // which would record the old id in `formerOuroAccountIds` and
+            // paint a FORMER-master designation: the master account did not
+            // change here, only the row id that carries it.
+            set({ codexMasterSeed: { ...master, ouroAccountId: enriched.id } });
+            masterPointerMoved = true;
+          }
+        }
+        await persistAndTouch((a) =>
+          masterPointerMoved
+            ? a.saveAll(buildFullSnapshot(get()))
+            : a.saveOuroAccounts(next),
+        );
+      },
+
+      async addObservationalOuroAccount({ address, name }: AddObservationalOuroAccountArgs) {
+        // The OBSERVABLE gate, not the general parser: it adds the one policy
+        // rule this flow carries (no APOLLO — see that function's own doc) and
+        // passes the general parser's four rejection sentences through
+        // verbatim. The add form calls the SAME function, so it can never
+        // accept a string this action would refuse.
+        const parsed = parseObservableOuronetAccountAddress(address);
+        if (!parsed.ok) {
+          // The validator's `reason` is already the sentence the form renders;
+          // rewording it here would give one rejection two spellings.
+          throw new CodexInvalidAddressError(parsed.reason);
+        }
+
+        // Spread the parser's whole answer MINUS its discriminant, rather than
+        // copying `isSmart`/`originCurve` across by hand: everything the
+        // address encodes reaches the row, and anything the table learns to
+        // read later arrives here without an edit (or fails to compile).
+        const { ok: _ok, ...fromAddress } = parsed;
+        const trimmedName = name?.trim();
+        const account: IOuroAccount = {
+          ...OBSERVATIONAL_OURO_ACCOUNT_FIELDS,
+          ...fromAddress,
+          id: newId(),
+          version: NEW_OURO_ACCOUNT_VERSION[parsed.originCurve],
+          name: trimmedName || truncatedAddressName(parsed.address),
+          // Through this store's OWN canonical form, even though the parser's
+          // output already is it: this is the exact string `addOuroAccount`'s
+          // address guard dedups on, so the two spellings cannot drift.
+          address: normalizeOuroAddress(parsed.address),
+        };
+
+        // THROUGH `addOuroAccount`, never around it: that action owns the
+        // one-directional address guard (hazard H1) and the
+        // auto-prime/auto-activate suppression (H5). A direct `set()` here
+        // would silently drop both.
+        await get().actions.addOuroAccount(account);
       },
 
       async updateOuroAccount(account: IOuroAccount) {
@@ -3405,7 +3699,16 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
         const next = get().ouroAccounts.filter((a) => a.id !== id);
         set({ ouroAccounts: next });
         if (get().activeOuroAccountId === id) {
-          set({ activeOuroAccountId: next[0]?.id ?? null });
+          // Hazard H2: deleting the active account must not re-activate an
+          // OBSERVATIONAL row (added by address, possibly keyless) while a
+          // seed-derived one exists. `ignorePrimeFlag` keeps this fallback
+          // purely positional, exactly as the raw `next[0]` was — the one
+          // behaviour change is the exclusion.
+          set({
+            activeOuroAccountId:
+              resolveMasterOuronetAccount(next, null, { ignorePrimeFlag: true })?.id ??
+              null,
+          });
         }
         await persistAndTouch((a) => a.saveOuroAccounts(next));
       },

@@ -90,6 +90,61 @@ export class CodexPrimeProtectedError extends CodexError {
   }
 }
 
+/**
+ * Thrown when an OBSERVATIONAL add (an account entered by address alone, with
+ * no derivation) names an address the codex already holds SEED-DERIVED —
+ * hazard H1 of `docs/work/observational-ouronet-accounts/design.md`.
+ *
+ * The guard is deliberately ONE-DIRECTIONAL. Seed-derived over observational
+ * replaces the keyless row, because that is the user importing the key for
+ * something they were watching and refusing would strand them. The reverse
+ * would destroy the only copy of that account's key material, so it refuses —
+ * and refuses LOUDLY rather than as a silent no-op, because the user asked
+ * for something that cannot happen and has to be told it already happened:
+ * they own this account, there is nothing to observe.
+ *
+ * The message is a complete user-facing sentence, surfaced verbatim by the
+ * add-by-address form. `address` carries the account itself so a caller can
+ * link to the row the user already has.
+ */
+export class CodexObservationalClobberError extends CodexError {
+  public override readonly name = "CodexObservationalClobberError";
+  public readonly address: string;
+
+  constructor(address: string) {
+    super(
+      `You already hold ${address} — it was derived from a seed in this ` +
+        `codex, so there is nothing to observe.`
+    );
+    this.address = address;
+  }
+}
+
+/**
+ * Thrown when the add-by-address flow is handed a string that is not an
+ * Ouronet account address (design D6) — the typed form of
+ * `parseOuronetAccountAddress`'s rejection.
+ *
+ * The parser's `reason` is ALREADY a complete, user-facing sentence naming
+ * what to fix ("An Ouronet account address must start with one of …"), so it
+ * is both this error's `message` and its `reason` field, verbatim: the add
+ * form renders one string whether it validated the paste itself or caught the
+ * store's refusal, and the two can never drift into two different sentences
+ * for one rejection. Carried as a named field as well as the message because
+ * a `message` is conventionally loggable prose, while this one is the thing
+ * the user reads in the form.
+ */
+export class CodexInvalidAddressError extends CodexError {
+  public override readonly name = "CodexInvalidAddressError";
+  /** `parseOuronetAccountAddress`'s own sentence. Render verbatim. */
+  public readonly reason: string;
+
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
 /** Thrown when a user attempts to delete an Ouronet account that has ever
  *  encrypted a confirmed Arweave upload (docs/work/arweave-non-removable-
  *  account/design.md). Deleting such an account would orphan permanent

@@ -85,6 +85,17 @@ import { SpawnAccountModal } from "../internal/SpawnAccountModal.js";
 import { SingleApiPanel } from "./SingleApiPanel.js";
 import { DualApiPanel } from "./DualApiPanel.js";
 import type { AccountSelectorData } from "@ouronet/ouronet-core/interactions/ouroTypes";
+import { AddObservationalAccountModal } from "../internal/AddObservationalAccountModal.js";
+// The capability primitive and the one observational predicate (design D3/D2).
+// Called DIRECTLY rather than through the `useAccountControl` hook because this
+// file already holds `seeds`/`pureKeypairs` as props, so the hook's store read
+// would be a second source for data it has in hand. (That hook lives in THIS
+// package — `src/hooks/useAccountControl.ts` — not in codex-ui: the primitive
+// needs `@stoachain/stoa-core/guard` as a VALUE, and `structural-guards.test.ts`
+// forbids codex-ui any value edge. Same reason `useNeedsStructuralUpgrade` is
+// here.)
+import { describeAccountControl } from "../../accounts/accountControl.js";
+import { isObservationalAccount } from "../../types/entities.js";
 import type { IOuroAccount, IStoaChainSeed, IPureKeypair, IStoaChainWallet } from "../../types/entities.js";
 import { masterOuronetAccountName } from "@ancientpantheon/codex-core";
 import { OURONET_CODEX_MASTER, FORMER_CODEX_PRIME } from "@ancientpantheon/codex-core";
@@ -122,9 +133,110 @@ function hydrate(account: IOuroAccount, d?: AccountSelectorData): IOuroAccount {
   };
 }
 
+/**
+ * The chain answer an OBSERVATIONAL row must KEEP, or `null` when the stored
+ * row already says it (review finding, 2026-12-12).
+ *
+ * `hydrate` above is a DISPLAY overlay: its result goes into one memo and is
+ * gone on the next render. For a seed-derived row that is exactly right — it
+ * carries its own `guard` and `stoaChainLedger` from derivation, and this
+ * writer deliberately leaves those alone (overwriting a codex's stored guards
+ * from chain is a separate decision, not a widening to make here).
+ *
+ * An OBSERVATIONAL row has `guard: null`, `stoaChainLedger: null` and NO other
+ * source for either, so a display-only overlay left the persisted row null
+ * forever and every store-reading surface disagreed with the tab in front of
+ * the user: the exported `useAccountControl` hook (design D3's one answer for
+ * consumers) kept returning `guardKnown: false` and the "still reading from
+ * chain" sentence indefinitely, and `isPatronEligible` — which requires
+ * `canSpend` for an observational account — could never become true. The
+ * symptom is "my watched account is never offered as a patron even though I
+ * hold its key", with no sentence explaining why.
+ *
+ * Shaped after the one existing chain→codex writer,
+ * `ui/settings/PendingKeyChangesSection.tsx`'s `reconcileAccountFromChainState`:
+ *
+ *  - only the fields the chain actually answered. An ABSENT answer is never
+ *    stored as an answer — `useAccountChainData` reports a dead node and a
+ *    nonexistent address identically, so silence is not a fact;
+ *  - only when the stored row DISAGREES, which is what makes this terminate:
+ *    the writer's own output compares equal on the next pass;
+ *  - `isSmart` is NOT here (design D6b — it is read off the address prefix and
+ *    `hydrate` never sets it), and neither are the purely cosmetic overlays
+ *    (`sovereign`, `governor`, `stoicTag`, `paymentKeyGuard`, `chainPublicKey`)
+ *    which the display path re-derives on every render anyway.
+ */
+function observationalChainWriteback(
+  stored: IOuroAccount,
+  d: AccountSelectorData | undefined,
+): IOuroAccount | null {
+  if (d === undefined || !isObservationalAccount(stored)) return null;
+  const fromChain = hydrate(stored, d);
+  const next: IOuroAccount = { ...stored };
+  let changed = false;
+  // The GUARD — what decides `canControl`. Compared by VALUE: the raw chain
+  // value rides through `hydrate` verbatim (it can be an inline keyset or the
+  // unresolved `{keysetref:{ns,ksn}}` shape), so an identity comparison would
+  // re-write on every single read and never settle.
+  if (fromChain.guard != null && !sameChainAnswer(stored.guard, fromChain.guard)) {
+    next.guard = fromChain.guard;
+    changed = true;
+  }
+  // The registered PAYMENT KEY — what decides `canSpend`, and the reason an
+  // observational account can be a patron at all (design H3). Written to
+  // `stoaChainLedger` and never the legacy `kadenaLedger` alias, which is
+  // read-only by this package's own rule.
+  if (
+    typeof fromChain.stoaChainLedger === "string"
+    && fromChain.stoaChainLedger.length > 0
+    && fromChain.stoaChainLedger !== stored.stoaChainLedger
+  ) {
+    next.stoaChainLedger = fromChain.stoaChainLedger;
+    changed = true;
+  }
+  // ACTIVATION — never asserted at creation (acceptance criterion 11), so the
+  // sync is its only source here too, and the three patron filters read
+  // `isActive !== false` off the STORE.
+  if (typeof fromChain.isActive === "boolean" && fromChain.isActive !== stored.isActive) {
+    next.isActive = fromChain.isActive;
+    changed = true;
+  }
+  return changed ? next : null;
+}
+
+/** Does the stored field already say exactly what the chain reported? A
+ *  structural compare, because the chain values are opaque nested objects this
+ *  layer passes through rather than models. Both sides are JSON that came off
+ *  (or is going to) the adapter, so key order is stable between reads — which
+ *  is what makes this the no-churn test and not merely a fast path. */
+function sameChainAnswer(stored: unknown, observed: unknown): boolean {
+  if (stored == null) return false;
+  return JSON.stringify(stored) === JSON.stringify(observed);
+}
+
 /* APOLLO observational-curve accents — Standard ₱. orange, Smart Π. cherry. */
 const APOLLO_COLOR = "#f97316";
 const APOLLO_SMART_COLOR = "#a01b3f";
+
+/**
+ * The added-by-address kind (design D6c of
+ * `docs/work/observational-ouronet-accounts/design.md`).
+ *
+ * NEVER the bare word "Observational": this very file has used it for APOLLO
+ * accounts since long before the flag existed (`APOLLO · observational`, and
+ * the right-hand status pill), where it means an experimental CURVE not yet
+ * deployed as a Pythia key — a property a perfectly ordinary SEED-DERIVED
+ * account can have. `isObservational` means one thing only, and the badge says
+ * which: added by address, with no derivation. Conflating the two would hand a
+ * seed-derived APOLLO account keyless semantics it does not have.
+ */
+const OBSERVATIONAL_BADGE_TEXT = "Observational · added by address";
+/** The pool heading, in the account list AND in codex-ui's header
+ *  `<ActiveWalletPicker>` — the same words in both places (design D7). */
+const OBSERVATIONAL_GROUP_LABEL = "Observational — added by address";
+/** Sky, deliberately neither of the two APOLLO accents nor the codex gold:
+ *  provenance is an orthogonal axis to curve and to role. */
+const OBSERVATIONAL_COLOR = "#38bdf8";
 /** DESKTOP's own fixed page size — unchanged/independent of mobile now
  *  (docs/work/codex-ui-mobile/design.md §8, the "variable mobile
  *  pagination" round: "we keep a fixed 10 entry per page on desktop").
@@ -383,11 +495,12 @@ function StoicTagPillar({ tag }: { tag: string }) {
 /** A small icon-only badge (docs/work/codex-ui-mobile/design.md §8, the
  *  "Zone 3" feedback round) — `AccountRow`'s `compact` mode's replacement
  *  for a text pill: the full text still carries via `title`/`aria-label`. */
-function IconBadge({ icon, bg, color, label }: { icon: React.ReactNode; bg: string; color: string; label: string }) {
+function IconBadge({ icon, bg, color, label, testId }: { icon: React.ReactNode; bg: string; color: string; label: string; testId?: string }) {
   return (
     <span
       title={label}
       aria-label={label}
+      data-testid={testId}
       style={{
         display: "inline-flex", alignItems: "center", justifyContent: "center",
         width: 20, height: 20, borderRadius: 9999, flexShrink: 0,
@@ -486,7 +599,15 @@ function useMasterOuronetIdentity<T extends { id: string; isPrime?: boolean }>(
   return {
     masterAccount: sealed
       ? resolveMasterOuronetAccount(accounts, codexMasterSeed?.ouroAccountId)
-      : accounts[0],
+      : // Still "today's purely positional rule", with the ONE exclusion
+        // hazard H2 adds (`docs/work/observational-ouronet-accounts/
+        // design.md`): an OBSERVATIONAL account — added by address, possibly
+        // keyless — must not be pinned, gold and badged as the master of an
+        // unsealed codex merely for having been added first. `ignorePrimeFlag`
+        // is what keeps the rest positional, so the stray-`isPrime` case this
+        // branch was written for still resolves exactly as before, and an
+        // all-observational codex still resolves its first row.
+        resolveMasterOuronetAccount(accounts, null, { ignorePrimeFlag: true }),
     codexMasterSeed,
     migrationProgress,
     sealed,
@@ -743,6 +864,19 @@ function AccountRow({
   const guardKeyCount = account.guard?.keys?.length ?? 0;
   const isActivated = account.isActive === true;
 
+  // What this codex can actually sign for this account — ONE answer, from the
+  // package's own capability primitive (design D3), never a second rebuild of
+  // the pub set here. `limitation` is `null` for every seed-derived row (which
+  // gets no provenance commentary at all) and otherwise ONE of several
+  // sentences — four states plus a distinct one naming an unresolved keyset
+  // reference. It is RENDERED, never switched on: a three-way assumption in
+  // this file would tell a user the wrong thing about what they can sign.
+  const control = useMemo(
+    () => describeAccountControl(account, { kadenaSeeds: seeds, pureKeypairs }),
+    [account, seeds, pureKeypairs],
+  );
+  const isObservational = control.observational;
+
   // Global "selected Ouronet account" — the active DALOS account the Codex's
   // operations (e.g. the Pythia deploy's owner-account) read. Only ACTIVATED,
   // non-Apollo Ouronet accounts are selectable (an Apollo key can't be an owner
@@ -863,6 +997,38 @@ function AccountRow({
                 testId={`account-locked-${account.id}`}
               />
             )}
+            {/* ADDED BY ADDRESS (design D6c) — the provenance signal, placed
+                here on purpose: AFTER the two identity signals above (the 🔒
+                Prime badge and the Locked medallion: who this row is and
+                whether the store will let it go) and BEFORE every pill that
+                describes the account's CHAIN SHAPE (StoicTag, Standard/Smart,
+                APOLLO), because where a row came from is a fact about the row,
+                not about the chain. Both sides of the `compact` fork render it
+                — the mobile `IconBadge` is the half an earlier icon-badge pass
+                overlooked for the APOLLO pill, and a user found it — at the
+                SAME 20x20 geometry as every other icon badge, inside the same
+                no-wrap flex, so this extra badge costs the row WIDTH and never
+                HEIGHT. That is what keeps the mobile deck's MEASURED chunk
+                sizes where they are. The badge's hover text carries the
+                capability sentence, so the collapsed row answers "and what can
+                I do with it" without being expanded. */}
+            {isObservational && (compact ? (
+              <IconBadge
+                icon={<Eye size={11} />}
+                bg={OBSERVATIONAL_COLOR + "20"}
+                color={OBSERVATIONAL_COLOR}
+                label={OBSERVATIONAL_BADGE_TEXT}
+                testId={`account-observational-${account.id}`}
+              />
+            ) : (
+              <span
+                data-testid={`account-observational-${account.id}`}
+                style={pillStyle(OBSERVATIONAL_COLOR + "20", OBSERVATIONAL_COLOR, OBSERVATIONAL_COLOR + "40")}
+                title={control.limitation ?? OBSERVATIONAL_BADGE_TEXT}
+              >
+                {OBSERVATIONAL_BADGE_TEXT}
+              </span>
+            ))}
             {stoicTag && <StoicTagPillar tag={stoicTag} />}
             {compact ? (
               <IconBadge
@@ -961,6 +1127,25 @@ function AccountRow({
       {expanded && (() => {
         const expandedContent = (
           <>
+          {/* The capability sentence — `describeAccountControl`'s own
+              `limitation`, rendered VERBATIM and only when it has one (i.e.
+              never on a seed-derived row). It tells a user who can stake but
+              not spend — or who holds the payment key but not the guard, or
+              whose guard is still an unresolved keyset reference — WHICH of
+              those states they are in, instead of leaving them to infer it
+              from which buttons happen to be enabled. Inside the EXPANDED
+              block, not the header: a sentence on the collapsed row would cost
+              row HEIGHT, which the mobile deck measures. The badge's hover
+              text carries the same string for the collapsed case. */}
+          {control.limitation && (
+            <div
+              data-testid={`account-limitation-${account.id}`}
+              style={{ marginTop: 8, padding: "6px 8px", borderRadius: 6, fontSize: 11, lineHeight: 1.5, backgroundColor: OBSERVATIONAL_COLOR + "10", border: `1px solid ${OBSERVATIONAL_COLOR}30`, color: "#9ca3af" }}
+            >
+              {control.limitation}
+            </div>
+          )}
+
           {/* Ouronet Address */}
           <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, minWidth: 0, overflow: "hidden", backgroundColor: "#080808", border: "1px dashed #2a2a2a", borderRadius: 6, padding: "5px 6px 5px 8px" }}>
             <span style={{ ...sectionLabel, letterSpacing: "0.08em" }}>{isApollo ? "Apollo Account" : "Ouronet Account"}</span>
@@ -1424,7 +1609,7 @@ function GroupedSwipeBullets({
 /* ─── Main tab ─── */
 export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndicatorRiserTarget, fullScreenPortalTarget }: OuronetAccountsTabProps) {
   const isMobile = useIsMobile();
-  const { accounts } = useOuroAccounts();
+  const { accounts, updateAccount } = useOuroAccounts();
   const { seeds } = useStoaChainSeeds();
   const { keypairs } = usePureKeypairs();
   const { uiSettings } = useCodex();
@@ -1439,6 +1624,11 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
   const [page, setPage] = useState(0);
   const [allExpanded, setAllExpanded] = useState(false);
   const [spawnMode, setSpawnMode] = useState<"standard" | "smart" | null>(null);
+  /** The add-by-address form (design D6) — a THIRD add path beside the two
+   *  spawn modes, deliberately its own flag rather than a third `spawnMode`
+   *  value: it derives nothing, asks for no password, and writes no key
+   *  material, so it shares none of that modal's state. */
+  const [observeOpen, setObserveOpen] = useState(false);
   /** Mobile's OWN continuous-swipe position — the index of the currently
    *  active inner swipe pane across the ENTIRE (unpaginated) account list,
    *  not just the current outer 12-account page (docs/work/codex-ui-mobile/
@@ -1494,6 +1684,42 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
     () => accounts.map((a) => hydrate(a, byAddress[a.address])),
     [accounts, byAddress],
   );
+
+  /**
+   * CHAIN → CODEX for OBSERVATIONAL rows, so the answer above outlives this
+   * render (see `observationalChainWriteback`'s own doc for why it is scoped
+   * to added-by-address rows and why it cannot loop).
+   *
+   * Sequential rather than `Promise.all`: each write goes through
+   * `updateOuroAccount`, which sets state and then persists the WHOLE slice,
+   * so overlapping writes would race two slices built from the same stale
+   * array and the last one home would drop the other's field.
+   *
+   * A failed write is SWALLOWED, the same property
+   * `reconcileAccountFromChainState` documents at length: this is a cache
+   * write riding on a chain read, and a rejected adapter write must never
+   * surface as a broken accounts tab. `updateAccount` sets state before it
+   * persists, so the row the user is looking at is already correct either
+   * way; degrading to "re-read it next render" is survivable.
+   */
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      for (const stored of accounts) {
+        if (cancelled) return;
+        const reconciled = observationalChainWriteback(stored, byAddress[stored.address]);
+        if (reconciled === null) continue;
+        try {
+          await updateAccount(reconciled);
+        } catch {
+          // Never allowed to take the tab down — see above.
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accounts, byAddress, updateAccount]);
 
   const { standardAccounts, smartAccounts } = useMemo(() => {
     // Name alone, never position (migration-execute-keyset/design.md §4). This
@@ -1577,6 +1803,15 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
   // round).
   const totalPages = Math.ceil(restList.length / DESKTOP_ACCOUNTS_PER_PAGE);
   const pageAccounts = restList.slice(page * DESKTOP_ACCOUNTS_PER_PAGE, (page + 1) * DESKTOP_ACCOUNTS_PER_PAGE);
+  // The observational POOL (design D7) — its own labelled group, split out of
+  // the page that was already computed rather than out of `restList` itself.
+  // Deliberate: `restList` also feeds MOBILE's continuous chunking and the
+  // page math above, so filtering it would silently change both (and drop
+  // these rows off the mobile deck entirely). Splitting the RENDERED page
+  // leaves pagination, page membership and the pinned prime zone byte-identical
+  // and only groups what is already on screen.
+  const pageDerived = pageAccounts.filter((a) => !isObservationalAccount(a));
+  const pageObservational = pageAccounts.filter((a) => isObservationalAccount(a));
 
   // `mobileSwipeIndex`/`swipeDeckRef` mirror `page`/`setPage` for mobile's
   // OWN continuous swipe sequence (see the `isMobile` block below) — reset
@@ -1788,6 +2023,13 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
           <MobileFilterIconBtn active={false} accent="#a78bfa" label="Spawn Smart Account" onClick={() => setSpawnMode("smart")}>
             <PlusCircle size={16} />
           </MobileFilterIconBtn>
+          {/* The third add path (design D6), in the same right-hand action
+              group as the two spawns — an add-by-address flow that exists only
+              on desktop would make the kind unreachable on the device the
+              owner actually uses. */}
+          <MobileFilterIconBtn active={false} accent={OBSERVATIONAL_COLOR} label="Observe an account (by address)" onClick={() => setObserveOpen(true)}>
+            <Eye size={16} />
+          </MobileFilterIconBtn>
         </div>
 
         {/* The pane below — swipeable per-page content. */}
@@ -1910,6 +2152,16 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
             <SpawnAccountModal isSmart={spawnMode === "smart"} onClose={() => setSpawnMode(null)} />
           )
         )}
+
+        {/* Same full-screen portal contract as the spawn modal above. */}
+        {observeOpen && (
+          fullScreenPortalTarget ? createPortal(
+            <AddObservationalAccountModal onClose={() => setObserveOpen(false)} />,
+            fullScreenPortalTarget,
+          ) : (
+            <AddObservationalAccountModal onClose={() => setObserveOpen(false)} />
+          )
+        )}
       </div>
     );
   }
@@ -1969,6 +2221,7 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
           <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <GoldenBtn icon={<PlusCircle style={{ width: 16, height: 16 }} />} label="Spawn Standard Account" onClick={() => setSpawnMode("standard")} />
             <VioletBtn icon={<PlusCircle style={{ width: 16, height: 16 }} />} label="Spawn Smart Account" onClick={() => setSpawnMode("smart")} />
+            <GreenBtn icon={<Eye style={{ width: 16, height: 16 }} />} label="Observe an account (by address)" onClick={() => setObserveOpen(true)} />
             <button
               onClick={() => setAllExpanded(!allExpanded)}
               style={{ display: "flex", alignItems: "center", gap: 4, padding: "8px 12px", borderRadius: 12, fontSize: 12, fontWeight: 500, border: "1px solid #262626", color: "#888", background: "transparent", cursor: "pointer" }}
@@ -2012,7 +2265,7 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
               {restList.length > 0 && <PrimeSeparator label={`Other ${activeTab} accounts`} />}
             </>
           )}
-          {pageAccounts.map((account) => (
+          {pageDerived.map((account) => (
             <AccountRow
               key={account.id || account.address}
               account={account}
@@ -2028,6 +2281,32 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
               apiKeyLoaded={apiKeyMap !== null}
             />
           ))}
+          {/* The observational pool (design D7) — a labelled group of its own,
+              beneath the accounts this codex derived, reusing the SAME divider
+              the pinned prime zone already separates itself with. Selectable
+              exactly like any other row: the label names the pool, it never
+              gates the selection. */}
+          {pageObservational.length > 0 && (
+            <>
+              <PrimeSeparator label={OBSERVATIONAL_GROUP_LABEL} />
+              {pageObservational.map((account) => (
+                <AccountRow
+                  key={account.id || account.address}
+                  account={account}
+                  index={hydratedAccounts.indexOf(account)}
+                  seeds={seeds}
+                  pureKeypairs={keypairs}
+                  accounts={hydratedAccounts}
+                  stoaChainAccounts={stoaChainAccounts}
+                  forceExpanded={allExpanded}
+                  paymentBalance={decimalToDisplay(byAddress[account.address]?.["payment-key-balance"])}
+                  paymentKeyFunded={byAddress[account.address]?.["payment-key-existance"] ?? null}
+                  apiKeyRow={apiKeyMap?.get(account.address) ?? null}
+                  apiKeyLoaded={apiKeyMap !== null}
+                />
+              ))}
+            </>
+          )}
         </div>
       ) : (
         <div style={{ textAlign: "center", padding: "32px 0", borderRadius: 12, border: "1px dashed #262626", color: "#555" }}>
@@ -2042,6 +2321,8 @@ export function OuronetAccountsTab({ className, paginationRiserTarget, swipeIndi
       {spawnMode && (
         <SpawnAccountModal isSmart={spawnMode === "smart"} onClose={() => setSpawnMode(null)} />
       )}
+
+      {observeOpen && <AddObservationalAccountModal onClose={() => setObserveOpen(false)} />}
     </div>
   );
 }

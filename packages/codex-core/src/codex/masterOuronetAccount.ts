@@ -59,6 +59,49 @@ export interface MasterOuronetAccountCandidate {
   /** `IOuroAccount.isPrime` — the auto-created primary account of a fresh
    *  codex, NOT "is the master". See the header. */
   readonly isPrime?: boolean;
+  /**
+   * `IOuroAccount.isObservational` — ADDED BY ADDRESS, with no derivation, so
+   * the codex may hold no key for it at all
+   * (`docs/work/observational-ouronet-accounts/design.md`).
+   *
+   * Read STRUCTURALLY, with no import of `isObservationalAccount`: codex-core
+   * must not depend on codex-ouronet (the allowed direction is
+   * core ← ui ← ouronet), and this resolver's whole point is to be
+   * unit-testable from a bare `{ id }`.
+   */
+  readonly isObservational?: boolean;
+  /**
+   * LEGACY alias of {@link isObservational} (design D2). OuronetUI shipped
+   * `isObserved` and may already have persisted entries carrying ONLY that
+   * key, so a resolver reading the canonical name alone would still re-anchor
+   * exactly the codexes at risk. Accepted on read; never written.
+   */
+  readonly isObserved?: boolean;
+}
+
+/** Options for {@link resolveMasterOuronetAccount}. */
+export interface ResolveMasterOuronetAccountOptions {
+  /**
+   * When `true`, step 2 of the precedence chain — the `isPrime` stamp — does
+   * NOT participate, leaving `settled id → position`.
+   *
+   * This exists for the three deliberately POSITIONAL fallbacks that used to
+   * read `accounts[0]` raw: `OuronetAccountsTab`'s unsealed branch,
+   * `codex-arweave`'s `CodexIdPage.currentPrimeAccount`, and
+   * `deleteOuroAccount`'s next-active pick. Each is positional ON PURPOSE —
+   * a stray `isPrime` stamp can sit on an account the codex's own canonical
+   * display does not treat as prime (the owner's real imported codex), so
+   * honouring the flag there would pick a different row than the surface
+   * paints. They route through this helper anyway so the observational
+   * exclusion below is stated ONCE instead of copied four times.
+   */
+  readonly ignorePrimeFlag?: boolean;
+}
+
+/** Hazard H2's predicate, structural for the reason given on
+ *  {@link MasterOuronetAccountCandidate.isObservational}. */
+function isObservationalCandidate(account: MasterOuronetAccountCandidate): boolean {
+  return account.isObservational === true || account.isObserved === true;
 }
 
 /**
@@ -77,18 +120,44 @@ export interface MasterOuronetAccountCandidate {
  *   2. The account flagged `isPrime === true`. The pre-settlement rule, and
  *      the one every codex that has not run the eligibility wizard still
  *      needs.
- *   3. Position: the first account. The last-resort fallback for codexes that
- *      NEVER MIGRATED and carry no `isPrime` stamp on any account — it exists
- *      for backwards compatibility alone and must not be read as a rule about
- *      settled codexes.
+ *   3. Position: the first NON-OBSERVATIONAL account, then the first account
+ *      of any kind. The last-resort fallback for codexes that NEVER MIGRATED
+ *      and carry no `isPrime` stamp on any account — it exists for backwards
+ *      compatibility alone and must not be read as a rule about settled
+ *      codexes.
+ *
+ * ## Why the fallback skips observational accounts (hazard H2)
+ *
+ * An observational account is in the codex BY ADDRESS ALONE
+ * (`docs/work/observational-ouronet-accounts/design.md`), so the codex may
+ * hold no key for it. Returning one here hands the master slot — and, in a
+ * consumer, the default fee payer, the patron that signs, and the row the
+ * `isPrime` delete guard refuses to remove — to an account that cannot sign.
+ * Because nothing orders `ouroAccounts`, "the one that sorts first" is
+ * whichever was added first, so a user watching one account on a fresh or
+ * freshly-restored codex would have anchored the whole codex to it.
+ *
+ * The exclusion is scoped to the POSITIONAL step only, in both directions:
+ *
+ *   * an EXPLICIT `isPrime: true` still wins (step 2), observational or not —
+ *     that flag is a deliberate user act, and demoting it here would fight
+ *     the user's own pin;
+ *   * an ALL-observational codex still resolves its first row rather than
+ *     `undefined`, so a watch-only codex has an anchor and no surface loses
+ *     its master row.
  */
 export function resolveMasterOuronetAccount<T extends MasterOuronetAccountCandidate>(
   accounts: readonly T[],
   masterAccountId?: string | null,
+  options?: ResolveMasterOuronetAccountOptions,
 ): T | undefined {
   if (masterAccountId) {
     const settled = accounts.find((account) => account.id === masterAccountId);
     if (settled !== undefined) return settled;
   }
-  return accounts.find((account) => account.isPrime === true) ?? accounts[0];
+  if (options?.ignorePrimeFlag !== true) {
+    const flagged = accounts.find((account) => account.isPrime === true);
+    if (flagged !== undefined) return flagged;
+  }
+  return accounts.find((account) => !isObservationalCandidate(account)) ?? accounts[0];
 }

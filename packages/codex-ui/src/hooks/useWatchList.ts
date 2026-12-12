@@ -10,9 +10,15 @@
  * and watchlist management would otherwise be inaccessible through
  * the public hooks surface). See Phase 5 commit notes.
  *
- * Backup format: watchList does NOT round-trip via the v1.2 codex
- * backup (codec frozen at 1.2 excludes it). Cross-device sync via
- * Google Drive sub-export only.
+ * Backup format: watchList DOES round-trip via the v1.2 codex backup.
+ * This comment used to say the opposite, and that was true when it was
+ * written: the reader had no `watchList` allow-list entry, and a watched
+ * address silently vanished across an export+reimport. It was allow-listed
+ * alongside the other keyrings when that incident was fixed (see the
+ * allow-list in `codex-ouronet/src/state/store.ts`), but this note was
+ * never updated — and a consumer read it as a reason to store observational
+ * accounts elsewhere. Do not reintroduce the claim without re-reading the
+ * codec.
  */
 
 import { useCodexStore } from "../provider/index.js";

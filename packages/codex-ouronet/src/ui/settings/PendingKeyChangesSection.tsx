@@ -156,7 +156,7 @@ import type { GuardAnalysis } from "@stoachain/stoa-core/guard";
 import type { ICommand } from "@stoachain/kadena-stoic-legacy/client";
 import type { IKadenaKeypair as IStoaChainKeypair } from "@stoachain/stoa-core/signing";
 
-import { useGetKeypair } from "../../hooks/index.js";
+import { useGetKeypair, usePureKeypairs } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../../zbom/hooks/useEnsureCodexUnlocked.js";
 import { getIgnisBalance, getStoaChainAccountGuard } from "../../zbom/debouncer/monitoredReads.js";
 import {
@@ -1367,9 +1367,19 @@ function MigrationExecutor({
     || guardSelectionKind === "update-keyset-custom";
   // Memoised because it is the gate's `codexPubs` as well as the factory's: a
   // fresh Set per render would re-run the gate's analysis on every keystroke.
+  // ALL THREE ARGUMENTS. The third slot is the codex's PURE KEYPAIRS, and
+  // omitting it silently under-selects: an account whose guard is satisfiable
+  // only by a pure keypair is reported UNREACHABLE, so this gate asks the
+  // owner for a key the codex already holds (and the card beside it badges
+  // the same guard as controllable). Same under-selection
+  // `accounts/accountControl.ts` documents at length ("THE THREE-ARGUMENT
+  // FORM"). Read through `usePureKeypairs()` rather than the optional store
+  // handle because THIS component — unlike its parent — is only ever rendered
+  // with a provider above it, which is why its other hooks may throw.
+  const { keypairs: pureKeypairs } = usePureKeypairs();
   const codexPubs = useMemo(
-    () => buildCodexPubSet([...seeds], flattenStoaChainAccounts([...seeds])),
-    [seeds],
+    () => buildCodexPubSet([...seeds], flattenStoaChainAccounts([...seeds]), pureKeypairs),
+    [seeds, pureKeypairs],
   );
   // A hard re-entry guard, independent of render timing: a double-press is a
   // double chain, i.e. every remaining transaction submitted twice.

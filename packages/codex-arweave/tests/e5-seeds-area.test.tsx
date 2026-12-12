@@ -5620,3 +5620,125 @@ describe("ArweaveSeedsArea — the Master ArWeave Seed is Locked (T8)", () => {
     expect(screen.queryByTestId("arweave-seed-delete-error")).toBeNull();
   });
 });
+
+/**
+ * Option 2's `dalosAccounts` filter — an OBSERVATIONAL account is never an
+ * Arweave seed source (hazard H6 of
+ * `docs/work/observational-ouronet-accounts/design.md`).
+ *
+ * An account added BY ADDRESS has no seed material at all (`secret: ""`), so
+ * Option 2 and Quick Define can only ever fail on it — and they failed in the
+ * worst way: the filter keys on
+ * `(account.originMode ?? "seedWords") === "seedWords"`, and THAT DEFAULT IS
+ * CORRECT. It exists for genuine PRE-STAMP accounts, written before
+ * `originMode` did, whose secret really does hold words (the case the
+ * "LEGACY account with no originMode field at all" spec above pins). An
+ * observational account has no `originMode` either, so the same default
+ * admitted it, offered it in the picker, and then handed
+ * `revealAccountSecret` an account with nothing to reveal.
+ *
+ * Every case therefore pairs the two kinds of `originMode`-less account, or
+ * states the pre-stamp control alongside: a case built only from an
+ * observational row would pass just as well against a filter that had
+ * stopped offering pre-stamp accounts altogether, which would break exactly
+ * the legacy codices the default was added for.
+ */
+describe("ArweaveSeedsArea — Option 2 excludes observational accounts, not pre-stamp ones (H6)", () => {
+  /** No `originMode` because it predates the field; its secret holds words. */
+  const PRE_STAMP_ACCOUNT = {
+    id: "acct-pre-stamp",
+    label: "AncientHodler",
+    account: { address: "Ѻ.pre-stamp" },
+    isDefault: true,
+  };
+
+  /** Added by address. No `originMode` either — the flag is the ONLY thing
+   *  that tells it apart from the row above. Read structurally for the same
+   *  reason the component reads it structurally: `BitStringAccount` is a
+   *  `Pick` of the re-derivation fields and carries neither flag. */
+  const observationalSource = (
+    id: string,
+    flag: "isObservational" | "isObserved",
+    overrides: { isDefault?: boolean } = {},
+  ) => ({
+    id,
+    label: "Watched account",
+    account: { address: `Ѻ.${id}`, [flag]: true } as unknown as
+      typeof PRE_STAMP_ACCOUNT["account"],
+    ...overrides,
+  });
+
+  it("disables Option 2 entirely when the only Ouronet account was added by address", () => {
+    renderArea({ ouronetAccounts: [observationalSource("obs-only", "isObservational")] });
+    openDefineForm();
+
+    const option2 = screen.getByTestId("arweave-seed-source-account");
+    expect(option2).toBeDisabled();
+    // The SAME dead-option treatment an APOLLO-only codex gets, with the
+    // same sentence — not a selectable row that fails after the user commits.
+    expect(option2.getAttribute("title")).toMatch(/seed-words-origin/i);
+  });
+
+  it("offers the PRE-STAMP account and only it when both kinds are present", () => {
+    renderArea({
+      ouronetAccounts: [
+        observationalSource("obs-mixed", "isObservational"),
+        PRE_STAMP_ACCOUNT,
+      ],
+    });
+    openDefineForm();
+
+    expect(screen.getByTestId("arweave-seed-source-account")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("arweave-seed-source-account"));
+
+    const select = screen.getByTestId("arweave-seed-account-select") as HTMLSelectElement;
+    expect(
+      Array.from(select.options).map((o) => o.value),
+    ).toEqual([PRE_STAMP_ACCOUNT.id]);
+  });
+
+  it("excludes the consumer's legacy `isObserved` spelling identically", () => {
+    // Design D2: OuronetUI shipped that key name and may already have
+    // persisted it, so reading only the canonical one would leave exactly the
+    // codices already holding keyless rows exposed.
+    renderArea({
+      ouronetAccounts: [observationalSource("obs-legacy", "isObserved"), PRE_STAMP_ACCOUNT],
+    });
+    openDefineForm();
+    fireEvent.click(screen.getByTestId("arweave-seed-source-account"));
+
+    const select = screen.getByTestId("arweave-seed-account-select") as HTMLSelectElement;
+    expect(
+      Array.from(select.options).map((o) => o.value),
+    ).toEqual([PRE_STAMP_ACCOUNT.id]);
+  });
+
+  it("refuses to Quick Define off an observational account even when it is the flagged default", () => {
+    // The sharpest form of the hazard: Quick Define is ONE CLICK with no form
+    // and no dialog, straight into `revealAccountSecret` on an account whose
+    // secret is `""`.
+    const seams = {
+      existingKeys: [],
+      revealAccountSecret: vi.fn(async () => "hello world"),
+      workerFactory: () => new FakeWorker() as unknown as Worker,
+      persistKey: vi.fn(),
+    };
+    renderArea({
+      ...seams,
+      ouronetAccounts: [observationalSource("obs-default", "isObservational", { isDefault: true })],
+    });
+
+    const quick = screen.getByTestId("arweave-seed-quick-define");
+    expect(quick).toBeDisabled();
+    expect(quick.getAttribute("title")).toMatch(/dalos-curve/i);
+    expect(seams.revealAccountSecret).not.toHaveBeenCalled();
+
+    // THE CONTROL, under the identical seams: a pre-stamp account with the
+    // same (absent) `originMode` leaves Quick Define live. Without this, the
+    // assertions above would pass against a Quick Define that had simply
+    // stopped working.
+    cleanup();
+    renderArea({ ...seams, ouronetAccounts: [PRE_STAMP_ACCOUNT] });
+    expect(screen.getByTestId("arweave-seed-quick-define")).toBeEnabled();
+  });
+});

@@ -11,13 +11,30 @@
  * Mirrors OuronetUI's `verify.tsx` but on the Apollo curve, generalized to N
  * accounts + an `rp`. Lives in codex-ouronet (the value `@stoachain` edge) and
  * is mounted by each consumer app at `/apollo-verify`.
+ *
+ * ## Held is not the same as provable (design H4)
+ *
+ * An observational account — added by address, never derived — is genuinely
+ * HELD: it sits in `ouroAccounts` and is selectable everywhere. But its
+ * `secret` is `""`, and `smartDecrypt("")` throws
+ * `CorruptEnvelopeError("Failed to parse V1 envelope")`, which this view
+ * rendered verbatim AFTER asking the user for their password — so a user who
+ * deliberately added an account by address was told their codex was corrupt
+ * or their password wrong. Both false.
+ *
+ * So `canProveOwnership` is consulted BEFORE any decrypt: the unprovable
+ * accounts are named up front, and a link whose accounts are ALL unprovable
+ * is refused without a password prompt and without a redirect. When a link
+ * mixes the two, the provable ones are still signed — one keyless row must
+ * not cost the user the proofs beside it.
  */
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { smartDecrypt } from "@stoachain/stoa-core/crypto";
 import { KeyRound, Loader2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { useOuroAccounts, useCodexAuth, useRequestPassword } from "../hooks/index.js";
 import { signApolloOwnership, type ApolloProof } from "./signApolloOwnership.js";
+import { canProveOwnership } from "../accounts/accountControl.js";
 
 type Phase = "idle" | "signing" | "redirecting" | "done" | "error";
 
@@ -27,6 +44,23 @@ function parseAccountsParam(raw: string | null): string[] {
   // encodeURIComponent'd) accounts with commas, and Apollo strings contain no
   // commas — so a plain split yields the account strings.
   return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * The sentence for the requested accounts this codex holds but cannot prove.
+ * Says WHY (added by address), and says what is not wrong — the two things
+ * the old `CorruptEnvelopeError` surface got exactly backwards.
+ */
+function unprovableNotice(count: number): string {
+  const subject = count === 1
+    ? "This account was"
+    : `${count} of these accounts were`;
+  const pronoun = count === 1 ? "it" : "they";
+  return (
+    `${subject} added by address, so this Codex holds no secret to prove ` +
+    `ownership with — nothing is corrupt and your password is not at fault, ` +
+    `${pronoun} simply cannot be signed from here.`
+  );
 }
 
 export interface ApolloVerifyViewProps {
@@ -58,6 +92,21 @@ export function ApolloVerifyView({ search }: ApolloVerifyViewProps = {}): React.
   );
   const missing = requested.filter((addr) => !held.includes(addr));
 
+  /** The row to prove this address WITH: a provable one in preference to a
+   *  keyless twin of the same address, which `.find(a => a.address === addr)`
+   *  would have returned whenever it sorted first (design H1's shadowing
+   *  bug). `undefined` when no row for the address can be proven. */
+  const provableRow = useCallback(
+    (addr: string) => accounts.filter((a) => a.address === addr).find((a) => canProveOwnership(a)),
+    [accounts],
+  );
+  /** Held AND provable. Everything else held is named, not signed. */
+  const provable = useMemo(
+    () => held.filter((addr) => provableRow(addr) !== undefined),
+    [held, provableRow],
+  );
+  const unprovable = held.filter((addr) => !provable.includes(addr));
+
   const redirectBack = (proofs: ApolloProof[]) => {
     if (!callback) { setPhase("done"); return; }
     const sep = callback.includes("?") ? "&" : "?";
@@ -70,12 +119,21 @@ export function ApolloVerifyView({ search }: ApolloVerifyViewProps = {}): React.
   async function handleSign() {
     setPhase("signing");
     setError(null);
+    // Nothing provable but something held: refuse, and do it BEFORE asking
+    // for a password — there is no password that would help, and no proof to
+    // redirect with. (Nothing held at all keeps its own behaviour below: an
+    // empty `proofs=[]` redirect, so the RP can say "none verified".)
+    if (provable.length === 0 && unprovable.length > 0) {
+      setPhase("error");
+      setError(`${unprovableNotice(unprovable.length)} Nothing was signed.`);
+      return;
+    }
     try {
       const proofs: ApolloProof[] = [];
-      if (held.length > 0) {
+      if (provable.length > 0) {
         const password = await requestPassword(); // prompts if locked; rejects on cancel
-        for (const addr of held) {
-          const acct = accounts.find((a) => a.address === addr);
+        for (const addr of provable) {
+          const acct = provableRow(addr);
           if (!acct) continue;
           const secret = await smartDecrypt(acct.secret, password);
           proofs.push(signApolloOwnership(acct, secret, nonce, rp));
@@ -123,6 +181,15 @@ export function ApolloVerifyView({ search }: ApolloVerifyViewProps = {}): React.
                 <AlertTriangle style={{ width: 14, height: 14, flexShrink: 0, marginTop: 2, color: "#f0a978" }} />
                 <p style={{ margin: 0, fontSize: 11, lineHeight: 1.5, color: "#f0a978" }}>
                   {missing.length} account{missing.length === 1 ? " isn't" : "s aren't"} in this Codex. You can still verify the {held.length} held here now, then re-open this link in the Codex that holds the other{missing.length === 1 ? "" : "s"}.
+                </p>
+              </div>
+            )}
+
+            {unprovable.length > 0 && (
+              <div style={{ marginTop: 10, padding: 10, borderRadius: 8, border: "1px solid #f9731630", background: "#f9731608", display: "flex", gap: 8 }}>
+                <AlertTriangle style={{ width: 14, height: 14, flexShrink: 0, marginTop: 2, color: "#f0a978" }} />
+                <p style={{ margin: 0, fontSize: 11, lineHeight: 1.5, color: "#f0a978" }}>
+                  {unprovableNotice(unprovable.length)}
                 </p>
               </div>
             )}

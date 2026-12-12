@@ -344,12 +344,80 @@ export interface IOuroAccount {
    *  callers that need a definitive answer must also run the chain-query
    *  fallback. Once `true`, nothing in this package ever clears it. */
   hasEncryptedArweaveUpload?: boolean;
+  /** "ADDED BY ADDRESS, NO DERIVATION" — this codex holds NO key material for
+   *  the account and is merely watching it (docs/work/observational-ouronet-
+   *  accounts/design.md D1/D2). Stamped by the add-by-address flow; never by
+   *  seed or pure-keypair derivation.
+   *  ADDITIVE-OPTIONAL, and deliberately typed `true` rather than `boolean`:
+   *  the flag is ABSENT on every seed-derived account (and on every account
+   *  persisted before it existed), and this package NEVER writes `false`. So
+   *  absence — not falsity — is the stored shape callers branch on, and the
+   *  prime/anchor fallbacks read it as "one of the user's own".
+   *  Distinct from the informal "observational" wording `ui/internal/
+   *  originCurve.ts` uses for APOLLO accounts (an experimental CURVE, which a
+   *  seed-derived account can perfectly well have): D6c keeps the two apart,
+   *  and this flag means only the keyless-by-address sense.
+   *  See {@link isObservationalAccount} — the one predicate that answers the
+   *  question, and {@link isObserved} for the legacy name it also accepts. */
+  isObservational?: true;
+  /**
+   * LEGACY ALIAS of {@link isObservational}, read-only — present on data,
+   * never written by this package.
+   *
+   * The consumer app (OuronetUI) shipped its own add-by-address flow under
+   * this name before the package had one, so a codex loaded today may ALREADY
+   * carry entries flagged this way and no `isObservational` at all.
+   *
+   * DECLARED for the same two reasons as {@link kadenaLedger}: so the value
+   * is typed where it is read, and so it is visibly NOT droppable — the
+   * normalizers below copy it forward into `isObservational` and leave this
+   * field exactly as stored (skip-not-drop). Nothing in this package clears
+   * it, because an older build of the consumer reading the same codex knows
+   * only this key, and would read a keyless row as one of the user's own.
+   *
+   * Typed `boolean` (not `true`) only because this package did not write it
+   * and cannot promise the consumer never wrote `false`.
+   *
+   * @deprecated Read through {@link isObservationalAccount} instead — new
+   * code must write {@link isObservational}.
+   */
+  isObserved?: boolean;
 }
 
 /** The pre-`dd485a5` name of {@link IOuroAccount.stoaChainLedger}. Named as a
  *  constant so the one string literal that identifies the legacy field has a
  *  single definition the normalizers and any future audit can both cite. */
 export const LEGACY_OURO_LEDGER_FIELD = "kadenaLedger" as const;
+
+/** The canonical name of {@link IOuroAccount.isObservational}, exported so
+ *  consumers (and the UI badge) stop hardcoding the string. */
+export const OBSERVATIONAL_FLAG = "isObservational" as const;
+
+/** The consumer's pre-package name for the same property
+ *  ({@link IOuroAccount.isObserved}) — accepted on READ, never written. */
+export const LEGACY_OBSERVATIONAL_FLAG = "isObserved" as const;
+
+/**
+ * THE predicate for "this codex holds no key material for this account, it
+ * was added by address" — accepting EITHER flag name, defined exactly once so
+ * no reader re-derives it and no reader forgets the legacy key.
+ *
+ * Only a literal `true` counts under either name: anything else (absent,
+ * `undefined`, `false`, or a non-boolean a hand-edited codex might carry)
+ * means seed-derived, which is the safe answer — it leaves the account under
+ * the ordinary key-presence checks rather than granting it keyless semantics.
+ *
+ * Tolerant of `null`/`undefined`/partials on purpose: the usual argument is
+ * the ACTIVE account, which is `null` until one is selected.
+ */
+export function isObservationalAccount(
+  account:
+    | Partial<Pick<IOuroAccount, "isObservational" | "isObserved">>
+    | null
+    | undefined
+): boolean {
+  return account?.isObservational === true || account?.isObserved === true;
+}
 
 /** A ledger field is "usable" only as a non-empty string. `undefined` (the
  *  shape every pre-rename codex actually has — the field is absent, not
@@ -392,7 +460,9 @@ export function resolveOuroAccountLedger(
 }
 
 /**
- * Applies {@link resolveOuroAccountLedger} to one account.
+ * Applies {@link resolveOuroAccountLedger} to one account, and adopts the
+ * legacy {@link IOuroAccount.isObserved} flag as
+ * {@link IOuroAccount.isObservational} under the same discipline.
  *
  * Returns the account BY REFERENCE whenever there is nothing to adopt, which
  * is what makes this idempotent and churn-free: running it on its own output
@@ -403,13 +473,27 @@ export function resolveOuroAccountLedger(
  * that has neither name: the stored shape is then already truthful ("no
  * payment key"), every reader is documented as defensive about its absence,
  * and rewriting such an account would churn storage for zero information.
+ *
+ * Deliberately does NOT synthesize `isObservational: false` either, for the
+ * stronger reason: absence IS the seed-derived answer (see the field's own
+ * doc), so writing `false` would invent a key this package promises never to
+ * emit.
  */
 export function normalizeLegacyOuroAccount<T extends IOuroAccount>(account: T): T {
-  if (usableLedger(account.stoaChainLedger) !== null) return account;
-  const legacy = usableLedger(account.kadenaLedger);
-  if (legacy === null) return account;
-  // Spread keeps `kadenaLedger` verbatim — skip-not-drop.
-  return { ...account, stoaChainLedger: legacy };
+  const adoptedLedger =
+    usableLedger(account.stoaChainLedger) !== null
+      ? null
+      : usableLedger(account.kadenaLedger);
+  // Both legacy names are adopted in ONE pass: an account carrying both must
+  // not have one adoption short out the other.
+  const adoptsObservational =
+    account.isObservational !== true && account.isObserved === true;
+  if (adoptedLedger === null && !adoptsObservational) return account;
+  // Spread keeps `kadenaLedger`/`isObserved` verbatim — skip-not-drop.
+  const next = { ...account };
+  if (adoptedLedger !== null) next.stoaChainLedger = adoptedLedger;
+  if (adoptsObservational) next.isObservational = true;
+  return next;
 }
 
 /**

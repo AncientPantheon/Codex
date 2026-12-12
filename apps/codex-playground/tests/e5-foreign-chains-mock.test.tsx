@@ -460,6 +460,94 @@ describe("T8 — Option 2 sources: ACTIVATED dalos-curve Ouronet accounts only",
 });
 
 // ============================================================================
+// Option 2 sources: an OBSERVATIONAL account is never an Arweave encryptor
+// (hazard H6 of `docs/work/observational-ouronet-accounts/design.md`).
+//
+// An account added BY ADDRESS has `secret: ""` — there is no seed material to
+// resolve 1600 bits from. Option 2's eligibility test keys on
+// `(originMode ?? "seedWords") === "seedWords"`, and THAT DEFAULT IS CORRECT:
+// it exists for genuine pre-stamp accounts, written before `originMode` did,
+// whose `secret` really does hold words. Which is exactly why this hazard is
+// invisible without a test — an observational account has no `originMode`
+// either, so the default admitted it, Quick Define offered it, and the flow
+// then handed `smartDecrypt` an empty string (hazard H4 arriving through a
+// door H4 does not cover: this is a seed picker, not an ownership proof).
+//
+// So every case below pairs the two kinds of `originMode`-less account in ONE
+// call: a test with only the observational row could pass against a filter
+// that had simply stopped offering pre-stamp accounts at all, which would
+// break the legacy codices the default was added for.
+// ============================================================================
+
+describe("Option 2 sources: observational accounts are excluded, pre-stamp ones are not (H6)", () => {
+  /** A genuine PRE-STAMP account: no `originMode` field at all, because it
+   *  predates the field. Its secret holds words; it must stay eligible. */
+  const preStampDalos = ouroAccount({
+    id: "ouro-pre-stamp",
+    name: "AncientHodler",
+    address: "Ѻ.dalos-pre-stamp",
+    originCurve: "dalos",
+    isActive: true,
+  });
+
+  /** Added by address, chain-hydrated (so `isActive` is true and nothing but
+   *  the flag tells it apart), with the empty ciphertext that makes it
+   *  unusable here. */
+  const observational = ouroAccount({
+    id: "ouro-observational",
+    name: "Watched account",
+    address: "Ѻ.dalos-observational",
+    originCurve: "dalos",
+    isActive: true,
+    secret: "",
+    backup: "",
+    isObservational: true,
+  });
+
+  it("offers the pre-stamp account and NEVER the observational one", () => {
+    const sources = toArweaveSeedAccounts([observational, preStampDalos]);
+
+    expect(sources.map((s) => s.id)).toEqual([preStampDalos.id]);
+  });
+
+  it("excludes the consumer's legacy `isObserved` spelling identically", () => {
+    // Design D2: OuronetUI shipped the other key name and may already have
+    // persisted it, so reading only the canonical one would leave exactly the
+    // codices already carrying keyless rows exposed.
+    const legacyObserved = ouroAccount({
+      id: "ouro-legacy-observed",
+      name: "Watched (legacy)",
+      address: "Ѻ.dalos-legacy-observed",
+      originCurve: "dalos",
+      isActive: true,
+      secret: "",
+      backup: "",
+      isObserved: true,
+    });
+
+    const sources = toArweaveSeedAccounts([legacyObserved, preStampDalos]);
+
+    expect(sources.map((s) => s.id)).toEqual([preStampDalos.id]);
+  });
+
+  it("excludes an observational account even when it is PRIME", () => {
+    // The prime carve-out above (offered regardless of activation) must not
+    // re-admit it: `isPrime` is honoured on an observational entry by design
+    // (H2), so this combination is reachable — and a prime observational
+    // account would otherwise be Quick Define's DEFAULT source.
+    const observationalPrime = ouroAccount({
+      ...observational,
+      id: "ouro-observational-prime",
+      address: "Ѻ.dalos-observational-prime",
+      isActive: false,
+      isPrime: true,
+    });
+
+    expect(toArweaveSeedAccounts([observationalPrime])).toEqual([]);
+  });
+});
+
+// ============================================================================
 // T? — the Arweave SEED wiring: the three define-seed sources, the unlock-gated
 // reveal seams, the seed→keys delete cascade, and the PERSIST path.
 //

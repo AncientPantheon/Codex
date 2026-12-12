@@ -36,7 +36,9 @@ import type { IOuroAccount, IStoaChainSeed, IStoaChainWallet } from "../../types
 import { useGetKeypair } from "../../hooks/index.js";
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
+import { useWallet } from "../cfm/seam.js";
 import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
+import { useEligiblePatronAccount } from "../patron/useEligiblePatronAccount.js";
 import { toast } from "sonner";
 import { txPending } from "../toast/toastManager.js";
 import { getIgnisBalance, getStoaChainAccountGuard } from "../debouncer/monitoredReads.js";
@@ -130,6 +132,12 @@ export default function RotatePaymentKeyModal({
   const [accountGuardLoaded, setAccountGuardLoaded] = useState(false);
 
   // ── Derived accounts ──
+  // The pure keypairs come off the STORE rather than from a prop: this modal's
+  // `kadenaSeeds` / `stoaChainAccounts` are handed in by the consumer, there is
+  // no `pureKeypairs` prop to add without changing that contract, and the
+  // account row's own capability badge reads the same slice through
+  // `useAccountControl`. One source, so the two surfaces cannot disagree.
+  const { pureKeypairs } = useWallet();
   // The "Prime" patron slot is the codex's Codex Ouronet Master, resolved by
   // IDENTITY (settled `codexMasterSeed.ouroAccountId` → `isPrime` → position
   // 0). It was `accounts[0]`, and on a SETTLED codex that is the DISPLACED
@@ -138,11 +146,19 @@ export default function RotatePaymentKeyModal({
   const primeAccount = useMasterPatronAccount(accounts);
   const settledMasterAccountId = useSettledMasterAccountId();
 
+  // The patron PAYS THE IGNIS and contributes the SIGNING KEYS, so both slots
+  // are taken through `useEligiblePatronAccount`: an account added by address
+  // is handed over only when this codex holds its PAYMENT key (design H3,
+  // acceptance criterion 7). `primeAccount` itself stays whole — the display
+  // and naming reads below ask a different question. Seed-derived accounts are
+  // deliberately unaffected; see `isPatronEligible`.
+  const eligiblePrimeAccount = useEligiblePatronAccount(primeAccount);
+  const eligibleResidentAccount = useEligiblePatronAccount(account);
   const patronAccount = useMemo<IOuroAccount | null>(() => {
-    if (patronMode === "prime")    return primeAccount;
-    if (patronMode === "resident") return account;
-    return selectedCustomAccount ?? primeAccount;
-  }, [patronMode, selectedCustomAccount, primeAccount, account]);
+    if (patronMode === "prime")    return eligiblePrimeAccount;
+    if (patronMode === "resident") return eligibleResidentAccount;
+    return selectedCustomAccount ?? eligiblePrimeAccount;
+  }, [patronMode, selectedCustomAccount, eligiblePrimeAccount, eligibleResidentAccount]);
 
   const displayAccountName = (acc: IOuroAccount | undefined | null): string => {
     if (!acc) return "—";
@@ -174,9 +190,16 @@ export default function RotatePaymentKeyModal({
   const insufficientIgnis  = !hasEnoughIgnis && infoData !== null;
 
   // ── Signing readiness (for canExecute) ──
+  // ALL THREE ARGUMENTS. The third slot is the codex's PURE KEYPAIRS, and
+  // omitting it silently under-selects: an account whose guard is satisfiable
+  // only by a pure keypair is reported UNREACHABLE, so this surface asks the
+  // owner to paste a private key the codex already holds while the account row
+  // beside it badges the same guard as controllable. Same under-selection
+  // `accounts/accountControl.ts` documents at length ("THE THREE-ARGUMENT
+  // FORM"), and the shape `InternalCodexResolver.listCodexPubs` uses.
   const codexPubs = useMemo(
-    () => buildCodexPubSet(kadenaSeeds, stoaChainAccounts),
-    [kadenaSeeds, stoaChainAccounts],
+    () => buildCodexPubSet(kadenaSeeds, stoaChainAccounts, pureKeypairs),
+    [kadenaSeeds, stoaChainAccounts, pureKeypairs],
   );
   const patronAnalysis  = useMemo(() => analyzeGuard(resolvedPatronGuard, codexPubs, resolvedManualKeys), [resolvedPatronGuard, codexPubs, resolvedManualKeys]);
   const accountAnalysis = useMemo(() => analyzeGuard(resolvedAccountGuard, codexPubs, resolvedManualKeys), [resolvedAccountGuard, codexPubs, resolvedManualKeys]);

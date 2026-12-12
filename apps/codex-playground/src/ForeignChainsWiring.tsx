@@ -198,6 +198,18 @@ export interface ArweaveSeedAccountSource {
 }
 
 /**
+ * Was this account added BY ADDRESS, with no derivation
+ * (`IOuroAccount.isObservational`, design H6)? Read structurally under both
+ * the canonical and the legacy (`isObserved`) key — the same way
+ * `codex-core/src/codex/masterOuronetAccount.ts` reads it — because
+ * codex-ouronet's own `isObservationalAccount` is not on a subpath this app
+ * can import yet. Replace this with that import once it is public.
+ */
+function isObservationalAccountEntry(account: IOuroAccount): boolean {
+  return account.isObservational === true || account.isObserved === true;
+}
+
+/**
  * Map the codex's Ouronet accounts onto Option 2 of the Arweave define-seed
  * flow: the ACTIVATED (`isActive === true`), `dalos`-curve accounts — WITH ONE
  * carve-out, the prime account is offered regardless of activation.
@@ -228,6 +240,12 @@ export function toArweaveSeedAccounts(
     .filter(
       (account) =>
         (account.isActive === true || account.isPrime === true) &&
+        // An account added by address has NO seed material (`secret: ""`), so
+        // it can never source a seed here. Excluded explicitly because the
+        // `originMode ?? "seedWords"` default below cannot tell it apart from
+        // the legacy accounts that default exists for — both have no
+        // `originMode` (design H6).
+        !isObservationalAccountEntry(account) &&
         curveOf(account) === "dalos" &&
         // The Seed-Based generator's whole premise is that its 1600 bits
         // come from words — an account made from a bitmap/bitstring/scalar

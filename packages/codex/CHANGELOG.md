@@ -2,6 +2,61 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.10.0 — 2026-12-12
+
+**MINOR — a third kind of Ouronet account: one added BY ADDRESS, with no seed
+and no private key.** An Ouronet account is a name on chain; whether you can
+act on it is a separate fact, decided entirely by what the codex holds. Until
+now the two were collapsed at the moment of adding — an account could only be
+created FROM a seed — so an account you genuinely control, with a key already
+in your codex, could not be put in front of you at all.
+
+- `addObservationalOuroAccount({ address, name? })` (and
+  `useOuroAccounts().addObservationalAccount`) persists a row flagged
+  `isObservational: true`, with no key material. `isSmart` and `originCurve`
+  are read off the address PREFIX (`Ѻ.` standard, `Σ.` smart) rather than
+  guessed — the chain overlay never sets `isSmart`, so "write `false` and let
+  the sync fix it" is never fixed. `isActive` is not asserted at all.
+- **Capability-gated, never provenance-gated.** `describeAccountControl` /
+  `useAccountControl` answer one question for every account: holding the
+  account's on-chain GUARD key means control (stake, sets, forge, nonces,
+  StoicTag); holding its registered PAYMENT key (`DALOS.UR_AccountStoa`) means
+  spending. An observed account whose guard key you hold behaves exactly like
+  one of your own. Nothing is disabled because of where an entry came from.
+- The flag round-trips export/import, `restoreSnapshot` and the permaweb
+  backup envelope with **no codec version change**. A consumer's legacy
+  `isObserved: true` is accepted on read and normalized, retaining the legacy
+  key (skip-not-drop) — without that, a keyless row loads as one of your own.
+- Four invariants enforced in the package rather than left to consumers: an
+  observational entry can never overwrite a seed-derived one (it refuses with
+  a sentence), while a seed-derived account MAY replace an observational one —
+  that is you importing the key for something you were watching; an
+  observational entry is never auto-primed, auto-activated, or chosen as the
+  prime/master FALLBACK (an explicit `isPrime` is still honoured); it is not
+  offered as a patron unless the codex holds its payment key; and ownership
+  proofs refuse it with an explanation instead of decrypting an empty string,
+  with batch proofs skipping rather than aborting.
+- APOLLO (`₱.`/`Π.`) addresses are **refused** by the observe flow: the
+  account-selector read excludes APOLLO by design, so such a row could never
+  resolve its guard or payment key and would claim to be mid-sync forever.
+
+**BEHAVIOUR CHANGE — an account whose guard is satisfiable only by a PURE
+KEYPAIR is now correctly recognised.** Eleven `buildCodexPubSet` call sites
+(`SigningZone`, `AuthPathZone`, six ZBOM modals, `PatronSpend`'s auto-select
+pool, the migration executor) omitted the third argument, which is the pure-key
+slice. Such an account was reported unreachable: the modal asked you to paste a
+private key the codex already held, and the "wealthiest patron" pool handed the
+patron slot to a POORER account. This is a fix, but it changes which accounts
+those surfaces consider signable, so it is called out rather than buried.
+
+Also fixed: `LegacyPrimeMigrationWizard` listed keyless accounts as prime
+candidates and reported "This account's stored secret is corrupted/malformed —
+no password will fix this" about a perfectly healthy codex, burning a
+600k-iteration PBKDF2 per row. `ActiveWalletPicker` is now exported from `./ui`
+— it was reachable from no published subpath, so its account grouping could
+not be used by a consumer at all; a new CI guard parses the BUILT entry and
+fails the release if any name the barrel declares does not arrive in `dist`.
+
 ## 1.9.1 — 2026-12-09
 
 **PATCH — every Ouronet operation that pays a native-STOA fee could not be

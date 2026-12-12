@@ -93,6 +93,7 @@ import {
   formatCodexShapeVersionLabel,
   hasMigrationPending,
   isMigrationSealed,
+  resolveMasterOuronetAccount,
   type ForeignKeyEntry,
 } from "@ancientpantheon/codex-core";
 
@@ -797,7 +798,17 @@ export function CodexIdPage({ deps }: CodexIdPageProps): React.ReactElement {
   // section's job is to NAME a missing face, not to crash over one.
   const arweaveSeedsForSection = useCodexStoreOptional()?.getState().arweaveSeeds ?? [];
 
-  const currentPrimeAccount = allAccounts[0] ?? null;
+  // PURE POSITIONAL, as the comment above explains at length — with the ONE
+  // exclusion hazard H2 adds (`docs/work/observational-ouronet-accounts/
+  // design.md`): an OBSERVATIONAL account, added by address and possibly
+  // keyless, must not be named CodexPrime here (this row feeds
+  // `computeOutstandingKeyChanges`) merely for having been added first.
+  // `ignorePrimeFlag` is what keeps the rest positional, so the stray-`isPrime`
+  // case this site was fixed for still resolves to index 0 exactly as before,
+  // and an all-observational codex still resolves its first row rather than
+  // nothing. This was the last un-migrated raw copy of the fallback.
+  const currentPrimeAccount =
+    resolveMasterOuronetAccount(allAccounts, null, { ignorePrimeFlag: true }) ?? null;
 
   // `legacy-prime-migration-wizard` T9 — the real store handle
   // `ensurePrimeArweaveSeed` below reads/writes `arweaveSeeds` through.

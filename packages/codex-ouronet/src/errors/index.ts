@@ -12,6 +12,8 @@ export {
   CodexLockedError,
   CodexKeyMissingError,
   CodexPrimeProtectedError,
+  CodexObservationalClobberError,
+  CodexInvalidAddressError,
   CodexArweaveEncryptionProtectedError,
   CodexMasterKeyLockedError,
   CodexPrimeSeedProtectedError,

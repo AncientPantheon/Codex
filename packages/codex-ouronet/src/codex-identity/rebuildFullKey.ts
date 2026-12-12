@@ -47,6 +47,10 @@ import {
   type FullKey,
 } from "@stoachain/stoa-core/dalos";
 import type { IOuroAccount, OuroOriginMode, OuronetOriginCurve } from "../types/entities.js";
+// Imported by DIRECT path, never through a barrel: `accounts/ouronetAddress.js`
+// is a leaf (its only import is a type), and an index that re-exported the
+// account layer would close a cycle back onto this file.
+import { DALOS_ADDRESS_PREFIXES } from "../accounts/ouronetAddress.js";
 
 // ---------------------------------------------------------------------------
 // What the stored value actually looks like
@@ -242,10 +246,6 @@ export function rebuildFullKey(plaintext: string, originMode: OuroOriginMode, or
  *  Structurally satisfied by `IOuroAccount`. */
 export type BitStringAccount = Pick<IOuroAccount, "address"> &
   Partial<Pick<IOuroAccount, "originMode" | "originCurve">>;
-
-/** DALOS Genesis address prefixes — standard (Ѻ.) and smart (Σ.). Everything
- *  else in the family is APOLLO (₱. / Π.). */
-const DALOS_ADDRESS_PREFIXES = ["Ѻ.", "Σ."] as const;
 
 /** Resolve an account's curve: the recorded `originCurve` when present, else
  *  inferred from the address prefix (`originCurve` is optional on

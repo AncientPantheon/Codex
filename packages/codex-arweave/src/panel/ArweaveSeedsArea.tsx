@@ -147,6 +147,24 @@ export interface ArweaveSeedAccountSource {
   isDefault?: boolean;
 }
 
+/**
+ * Was this account added BY ADDRESS, with no derivation
+ * (`IOuroAccount.isObservational`, design H6)? Such an account has no seed
+ * material at all — `secret` is `""` — so it can never source a seed here.
+ *
+ * Read STRUCTURALLY, under both the canonical and the legacy
+ * (`isObserved`) key, for the same reason
+ * `codex-core/src/codex/masterOuronetAccount.ts` does: `BitStringAccount` is
+ * a `Pick` of the fields a re-derivation needs and carries neither flag, and
+ * codex-ouronet exposes `isObservationalAccount` on no subpath this package
+ * can import yet. Replace this with that import once it reaches the public
+ * surface.
+ */
+function isObservationalEntry(account: BitStringAccount): boolean {
+  const flags = account as { isObservational?: unknown; isObserved?: unknown };
+  return flags.isObservational === true || flags.isObserved === true;
+}
+
 /** Option 3's source: an existing Chainweb seed, captured directly. */
 export interface ArweaveSeedChainwebSource {
   id: string;
@@ -1354,10 +1372,17 @@ export function ArweaveSeedsArea({
   // (separate, not-yet-built) Direct generator's territory. A missing
   // originMode (a legacy account predating that field) defaults to
   // "seedWords", matching `bitStringOf`/`rebuildFullKey`'s own fallback.
+  //
+  // An OBSERVATIONAL account is excluded explicitly (design H6), because that
+  // default cannot tell it apart from the legacy accounts it exists for: an
+  // account added by address has no `originMode` either, so it was offered
+  // here and then handed `""` to decrypt. The default stays — it is right for
+  // a genuine pre-stamp account, whose secret really does hold words.
   const dalosAccounts = useMemo(
     () =>
       ouronetAccounts.filter(
         (entry) =>
+          !isObservationalEntry(entry.account) &&
           curveOf(entry.account) === "dalos" &&
           (entry.account.originMode ?? "seedWords") === "seedWords",
       ),

@@ -35,6 +35,35 @@ export type {
   ObservationalCodexIdConfig,
 } from "@ancientpantheon/codex-ui/ui";
 
+// ── The header/master account selector, re-exported from codex-ui's
+//    `/components` (NOT `/ui` — it is a headless, consumer-themed component,
+//    and that is the barrel it lives in on the codex-ui side).
+//
+// WHY IT IS ON `./ui` AND NOT ON A `/components` SUBPATH OF THE AGGREGATOR:
+// `@ancientpantheon/codex`'s exports map is exactly
+// ['.', './provider', './hooks', './ui', './ouronet', './arweave',
+// './ui.css'] — it has NO `./components` entry, and codex-ui is
+// `"private": true` and bundled INTO codex's dist, so NOTHING in either
+// `/components` barrel was reachable by a consumer. `<ActiveWalletPicker>`
+// got design D7's observational `<optgroup>` grouping and shipped dead on
+// arrival behind that gap (the only render sites in the repo were tests
+// importing `@ancientpantheon/codex-ui` directly, the one specifier a
+// consumer cannot use), while the suite reported green. The aggregator's
+// `./ui` is `export *` of THIS barrel, so one line here is the whole fix;
+// adding a seventh published subpath would instead expose the entire
+// `/components` barrel — the @stoachain-edged rotation modals and both
+// migration wizards included — as new public surface, plus a new tsup
+// entry and a new browser-safety-guard target, to reach one component.
+// Pinned from the consumer's side by
+// `tests/ui-active-wallet-picker-published-reach.test.tsx` (source) and
+// `packages/codex/tests/published-ui-component-reach.test.ts` (the built
+// dist, which is what a consumer actually resolves).
+export { ActiveWalletPicker } from "@ancientpantheon/codex-ui/components";
+export type {
+  ActiveWalletPickerProps,
+  ActiveWalletPickerRenderArgs,
+} from "@ancientpantheon/codex-ui/components";
+
 // ── MOVE-set settings cards re-exported from codex-ui ──
 export {
   ChangePasswordCard,

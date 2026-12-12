@@ -13,6 +13,14 @@
  *   a dynamic-import failure  → nothing was decrypted at all; reload
  *   `CodexLockedError`        → unlock and retry; nothing is wrong with the seed
  *
+ * A SIXTH category joined them with observational accounts (design H4): an
+ * account added by address has `secret: ""`, `smartDecrypt("")` throws, and
+ * that throw landed in `"wrong-password"` / `"unknown"` — so a surface told
+ * the user their password was wrong about an account that never had a secret
+ * for any password to open. {@link describeAbsentSecret} answers that BEFORE
+ * the decrypt rather than classifying its throw afterwards: it is not a
+ * failure at all, and the five kinds above all describe failures.
+ *
  * The first three are typed classes exported by `@stoachain/stoa-core/crypto`,
  * so they are matched by `instanceof` — never by parsing their messages, which
  * is exactly the coupling that produced the defect.
@@ -52,11 +60,17 @@ import {
 } from "@stoachain/stoa-core/crypto";
 
 import { CodexLockedError } from "../../errors/index.js";
+import {
+  canProveOwnership,
+  type ProvableAccount,
+} from "../../accounts/accountControl.js";
+import { isObservationalAccount } from "../../types/entities.js";
 
 /**
- * Which of the five failure modes occurred. Callers branch on this when the
- * treatment differs beyond the sentence (e.g. offering an unlock control for
- * `"locked"`); `message` alone is enough to render honestly.
+ * Which of the six modes occurred. Callers branch on this when the treatment
+ * differs beyond the sentence (e.g. offering an unlock control for
+ * `"locked"`, and offering NO retry control at all for `"no-secret"`);
+ * `message` alone is enough to render honestly.
  */
 export type DecryptFailureKind =
   | "wrong-password"
@@ -64,7 +78,11 @@ export type DecryptFailureKind =
   | "unsupported-format"
   | "locked"
   | "infrastructure"
-  | "unknown";
+  | "unknown"
+  /** Not a failure: there is no stored secret to decrypt, by design. The one
+   *  kind {@link classifyDecryptFailure} never returns — it is decided
+   *  BEFORE a decrypt, by {@link describeAbsentSecret}. */
+  | "no-secret";
 
 export interface DecryptFailure {
   kind: DecryptFailureKind;
@@ -147,5 +165,51 @@ export function classifyDecryptFailure(err: unknown, subject: string): DecryptFa
   return {
     kind: "unknown",
     message: `${subject} could not be decrypted: ${err instanceof Error ? err.message : String(err)}`,
+  };
+}
+
+/**
+ * The by-design answer, decided BEFORE any decrypt: this account has no
+ * stored secret, so there is nothing to reveal and no password is implicated
+ * (design H4). `null` when a secret IS present — the caller then decrypts as
+ * usual and classifies a real failure through
+ * {@link classifyDecryptFailure}.
+ *
+ * Called at the TOP of a reveal path, never in its `catch`. `smartDecrypt("")`
+ * throws a crypto error that the taxonomy above reads as a wrong password or
+ * an unclassified failure, so a reveal surface that decrypts first tells the
+ * user their password is wrong about an account that was added by address and
+ * never had a secret. {@link AccountSeedRevealModal} rendered its "the
+ * password this codex holds could not decrypt this account" prompt for
+ * exactly that, and `ViewSeedModal` rendered "Could not decrypt the secret."
+ *
+ * Two sentences, because there are two honest ones: an observational account
+ * says WHY no secret exists (added by address, nothing was ever derived),
+ * while a seed-derived account with a stripped `secret` must NOT be told it
+ * was added by address — it was not, and that would be a second false claim
+ * on top of the one this fixes.
+ *
+ * @param account the account whose secret would be decrypted. `null` /
+ *                `undefined` answers `null` (nothing to say about an account
+ *                that is not there), matching {@link canProveOwnership}'s own
+ *                tolerance of the `.find(…)` shape every caller holds.
+ * @param subject the same capitalized, sentence-leading noun phrase
+ *                {@link classifyDecryptFailure} takes — "This account's
+ *                secret" — so one surface's two paths read alike.
+ */
+export function describeAbsentSecret(
+  account: ProvableAccount | null | undefined,
+  subject: string,
+): DecryptFailure | null {
+  if (!account) return null;
+  if (canProveOwnership(account)) return null;
+  return {
+    kind: "no-secret",
+    message: isObservationalAccount(account)
+      ? `${subject} does not exist: this account was added by address, so no ` +
+        `key material was ever derived or stored for it. Nothing here is ` +
+        `wrong and no password will reveal anything.`
+      : `${subject} is not stored in this codex — there is nothing stored to ` +
+        `decrypt, so no password will reveal anything.`,
   };
 }

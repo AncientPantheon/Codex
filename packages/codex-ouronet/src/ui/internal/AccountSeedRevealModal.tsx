@@ -48,22 +48,33 @@
  *                  never validates what it caches, so a stale/typo'd
  *                  password reads back out without complaint.)
  *
- * This modal has exactly ONE decrypt, so a `smartDecrypt` failure is
- * always one of those two — there is no third, non-password failure mode
- * here to preserve a separate message for. A correct, freshly-entered
- * password that STILL fails is the mixed-password data situation the
- * design puts explicitly out of scope; this prompt's job is to make sure
- * the user is asked, and told which case they are in.
+ * THE THIRD CASE IS NOT A PASSWORD CASE AT ALL (design H4). An
+ * observational account — added by address, never derived — has
+ * `secret: ""`, and `smartDecrypt("")` throws; that throw used to land in
+ * the `"wrong"` branch above, so a user looking at an account they
+ * deliberately added by address was told the password this codex holds
+ * could not decrypt it. {@link describeAbsentSecret} answers that BEFORE
+ * the decrypt, and the modal says there is nothing stored to reveal
+ * instead of prompting for a password that cannot help.
+ *
+ * Past that pre-check this modal has exactly ONE decrypt, so a
+ * `smartDecrypt` failure is always one of the two password cases above —
+ * there is no third, non-password failure mode here to preserve a separate
+ * message for. A correct, freshly-entered password that STILL fails is the
+ * mixed-password data situation the design puts explicitly out of scope;
+ * this prompt's job is to make sure the user is asked, and told which case
+ * they are in.
  */
 
 import * as React from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { smartDecrypt } from "@stoachain/stoa-core/crypto";
 
 import { CodexModalShell } from "./CodexModalShell.js";
 import { DalosSecretReveal } from "./DalosSecretReveal.js";
 import { InlineUnlockPrompt } from "./InlineUnlockPrompt.js";
 import { detectOriginCurve } from "./originCurve.js";
+import { describeAbsentSecret } from "./decryptFailure.js";
 import { useCodexStoreOptional } from "../../provider/index.js";
 import type { IOuroAccount } from "../../types/entities.js";
 
@@ -103,6 +114,14 @@ export function AccountSeedRevealModal({
   // documents (`zbom/hooks/useEnsureCodexUnlocked.ts`).
   const codexStore = useCodexStoreOptional();
 
+  /** The by-design answer, decided before anything is decrypted: `null` for
+   *  every account that HAS a secret, so the two password cases below are
+   *  reached exactly as before. */
+  const absentSecret = useMemo(
+    () => describeAbsentSecret(account, "This account's secret"),
+    [account],
+  );
+
   /** The one decrypt, for one known password — shared verbatim by the
    *  mount effect (which respects its own cancellation) and the prompt. */
   const decryptWith = useCallback(async (
@@ -122,6 +141,9 @@ export function AccountSeedRevealModal({
     if (!open) return;
     setPlain(null);
     setNeedsPassword(null);
+    // Nothing to decrypt and nothing to ask for: no `getPassword()` call, no
+    // PBKDF2 derivation against an empty string, no prompt.
+    if (absentSecret) return;
     let cancelled = false;
     void (async () => {
       let password: string;
@@ -144,7 +166,7 @@ export function AccountSeedRevealModal({
       setPlain(result.plain);
     })();
     return () => { cancelled = true; };
-  }, [open, account.id, decryptWith, getPassword]);
+  }, [open, account.id, absentSecret, decryptWith, getPassword]);
 
   /**
    * Prompt submit: decrypt FIRST, then cache — the Account step's own
@@ -183,7 +205,9 @@ export function AccountSeedRevealModal({
       onClose={onClose}
       dialogTestId="legacy-prime-migration-account-seed-reveal-modal"
     >
-      {needsPassword !== null ? (
+      {absentSecret !== null ? (
+        <p style={{ fontSize: 13, lineHeight: 1.6, color: "#9aa6c2" }}>{absentSecret.message}</p>
+      ) : needsPassword !== null ? (
         <InlineUnlockPrompt
           message={needsPassword === "locked" ? LOCKED_PROMPT_MESSAGE : WRONG_PROMPT_MESSAGE}
           submitLabel="Unlock & View"

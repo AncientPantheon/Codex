@@ -45,6 +45,10 @@ import type {
   ObservationalCodexIdSettingsProps,
   ObservationalCodexIdDisplayProps,
   ObservationalCodexIdConfig,
+  // ── The header account selector's companions (re-exported from codex-ui's
+  //    `/components`) ──
+  ActiveWalletPickerProps,
+  ActiveWalletPickerRenderArgs,
   // ── MOVE-set settings-card type companions (re-exported from codex-ui) ──
   ChangePasswordCardProps,
   ChangePasswordPayload,
@@ -93,6 +97,16 @@ const EXPECTED_UI_VALUE_EXPORTS = [
   "CodexPasswordPrompt",
   "ObservationalCodexIdSettings",
   "ObservationalCodexIdDisplay",
+  // The header/master account selector. WIDENING, deliberate: it is
+  // re-exported from codex-ui's `/components` barrel, not `/ui`, and it was
+  // on NEITHER published surface — `@ancientpantheon/codex`'s exports map has
+  // no `./components` entry and codex-ui is `"private": true`, so design D7's
+  // observational `<optgroup>` grouping shipped inside a component no
+  // consumer could import (its only render sites were tests importing
+  // `@ancientpantheon/codex-ui` directly). The aggregator's `./ui` is
+  // `export *` of THIS barrel, so this is the published route; see the
+  // barrel's own comment for why a seventh subpath was not added instead.
+  "ActiveWalletPicker",
   // MOVE-set settings cards (re-exported from codex-ui)
   "ChangePasswordCard",
   "DownloadCodexCard",
@@ -169,21 +183,21 @@ describe("ui barrel — forward lock (every named value export present)", () => 
     },
   );
 
-  it("exports all 40 contracted value names (no silent drop below the floor)", () => {
+  it("exports all 41 contracted value names (no silent drop below the floor)", () => {
     // Guards the it.each roster itself: if the golden list is edited down, this
-    // pins the intended cardinality of the VALUE surface at exactly 40 (28
+    // pins the intended cardinality of the VALUE surface at exactly 41 (28
     // pre-carve names + the 3 Apollo-verifier exports + ChainwebPanel + the
     // arweave-seed-reveal-v1 DalosSecretReveal + CodexModalShell +
-    // BitmapKeyInput exports + the 3 stage-3A exports).
+    // BitmapKeyInput exports + the 3 stage-3A exports + ActiveWalletPicker).
     //
-    // The title said 35 while the assertion said 37 before this edit — the
-    // prose had drifted from the number twice already, so both are updated
-    // together here.
+    // The title said 35 while the assertion said 37 before an earlier edit —
+    // the prose had drifted from the number twice already, so both are
+    // updated together, always.
     const present = EXPECTED_UI_VALUE_EXPORTS.filter(
       (name) => (ouronetUi as Record<string, unknown>)[name] !== undefined,
     );
     expect(present).toHaveLength(EXPECTED_UI_VALUE_EXPORTS.length);
-    expect(EXPECTED_UI_VALUE_EXPORTS).toHaveLength(40);
+    expect(EXPECTED_UI_VALUE_EXPORTS).toHaveLength(41);
   });
 });
 
@@ -219,6 +233,11 @@ describe("ui barrel — type-shape lock (Props / companion type exports present)
     acceptType<ObservationalCodexIdSettingsProps>();
     acceptType<ObservationalCodexIdDisplayProps>();
     acceptType<ObservationalCodexIdConfig>();
+    // The header account selector's companions — a value export with no
+    // usable Props/RenderArgs type is not a consumable surface (a consumer
+    // wiring `renderOuroAccountOption` needs the render-args shape by name).
+    acceptType<ActiveWalletPickerProps>();
+    acceptType<ActiveWalletPickerRenderArgs>();
     // MOVE-set settings-card companions
     acceptType<ChangePasswordCardProps>();
     acceptType<ChangePasswordPayload>();

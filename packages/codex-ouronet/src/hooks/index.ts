@@ -93,3 +93,20 @@ export type {
 // codex-ui must not import (core <- ui <- ouronet). Exported LOCALLY below,
 // same pattern as the address-book validation registry above.
 export { useNeedsStructuralUpgrade } from "./useNeedsStructuralUpgrade.js";
+
+// The capability answer for ONE Ouronet account, read off the live store
+// (observational-ouronet-accounts T9 / design D3). STAYS Ouronet-side for the
+// same reason `useNeedsStructuralUpgrade` does: it wraps
+// `describeAccountControl`, a codex-ouronet-owned value that reaches
+// @stoachain's guard analysis, and codex-ui may carry no value edge into
+// either (core <- ui <- ouronet). Exported LOCALLY below, same pattern as the
+// address-book-chain registry and the structural-upgrade hook above.
+//
+// The headless primitive itself (`describeAccountControl`, `canProveOwnership`)
+// is on the `./types` subpath — a non-React consumer must not have to come
+// through a hooks barrel for it.
+export { useAccountControl } from "./useAccountControl.js";
+export type {
+  AccountControl,
+  AccountControlCodexKeys,
+} from "../accounts/accountControl.js";

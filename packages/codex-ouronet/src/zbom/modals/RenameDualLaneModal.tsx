@@ -50,6 +50,7 @@ import { useGetKeypair, useActiveWallet, useSignTransaction } from "../../hooks/
 import { useEnsureCodexUnlocked } from "../hooks/useEnsureCodexUnlocked.js";
 import { usePatronSelectionDefaults } from "../patron/usePatronSelectionDefaults.js";
 import { useMasterPatronAccount, useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
+import { useEligiblePatronAccount } from "../patron/useEligiblePatronAccount.js";
 import { detectOriginCurve } from "../../ui/internal/originCurve.js";
 import { getRenameDualLaneInfo, getRenameDualLaneInfoOnly, buildRenameDualLanePactCode, buildRenameDualLanePreview } from "../pythia/dualLinkOps.js";
 import {
@@ -89,7 +90,7 @@ export default function RenameDualLaneModal({
   const getStoaChainKeyPairsByPublicKey = useGetKeypair();
   const { execute } = useSignTransaction();
   const ensureCodexUnlocked = useEnsureCodexUnlocked();
-  const { kadena: kadenaSeeds, stoaChainAccounts } = useWallet();
+  const { kadena: kadenaSeeds, stoaChainAccounts, pureKeypairs } = useWallet();
   const { activeOuroAccount } = useActiveWallet();
   const { initialPatronMode, autoSelectBestPatron } = usePatronSelectionDefaults();
 
@@ -124,11 +125,19 @@ export default function RenameDualLaneModal({
   // signing keys below. See `useMasterPatronAccount` for the full argument.
   const primeAccount = useMasterPatronAccount(accounts);
   const settledMasterAccountId = useSettledMasterAccountId();
+  // The patron PAYS THE IGNIS and contributes the SIGNING KEYS, so both slots
+  // are taken through `useEligiblePatronAccount`: an account added by address
+  // is handed over only when this codex holds its PAYMENT key (design H3,
+  // acceptance criterion 7). `primeAccount` itself stays whole — the display
+  // and naming reads below ask a different question. Seed-derived accounts are
+  // deliberately unaffected; see `isPatronEligible`.
+  const eligiblePrimeAccount = useEligiblePatronAccount(primeAccount);
+  const eligibleResidentAccount = useEligiblePatronAccount(residentAccount);
   const patronAccount = useMemo<IOuroAccount | null>(() => {
-    if (patronMode === "prime") return primeAccount;
-    if (patronMode === "resident") return residentAccount;
-    return selectedCustomAccount ?? primeAccount;
-  }, [patronMode, selectedCustomAccount, primeAccount, residentAccount]);
+    if (patronMode === "prime") return eligiblePrimeAccount;
+    if (patronMode === "resident") return eligibleResidentAccount;
+    return selectedCustomAccount ?? eligiblePrimeAccount;
+  }, [patronMode, selectedCustomAccount, eligiblePrimeAccount, eligibleResidentAccount]);
 
   const effectiveSmtGuard: Guard = sameOwner ? stdGuard : smtGuard;
 
@@ -248,7 +257,14 @@ export default function RenameDualLaneModal({
   const insufficientIgnis = ignisCost > 0 && (patronIgnisBalance ?? 0) < ignisCost;
 
   // ── Payment key readiness (mirror of the deploy modal) ──
-  const codexPubs = useMemo(() => buildCodexPubSet(kadenaSeeds, stoaChainAccounts), [kadenaSeeds, stoaChainAccounts]);
+  // ALL THREE ARGUMENTS. The third slot is the codex's PURE KEYPAIRS, and
+  // omitting it silently under-selects: an account whose guard is satisfiable
+  // only by a pure keypair is reported UNREACHABLE, so this surface asks the
+  // owner to paste a private key the codex already holds while the account row
+  // beside it badges the same guard as controllable. Same under-selection
+  // `accounts/accountControl.ts` documents at length ("THE THREE-ARGUMENT
+  // FORM"), and the shape `InternalCodexResolver.listCodexPubs` uses.
+  const codexPubs = useMemo(() => buildCodexPubSet(kadenaSeeds, stoaChainAccounts, pureKeypairs), [kadenaSeeds, stoaChainAccounts, pureKeypairs]);
   const paymentKeyInfo = useMemo(() => classifyPaymentKey(paymentKeyAddr), [paymentKeyAddr]);
   const paymentPubKey = paymentKeyInfo?.pubkey ?? "";
   const paymentKeyIsK = paymentKeyInfo?.type === "k-account";
