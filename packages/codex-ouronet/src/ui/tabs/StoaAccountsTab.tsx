@@ -15,6 +15,15 @@
  *
  * Live balances come from `useStoaChainBalances` (per-chain `coin.get-balance` +
  * URC_0028), routed through the consumer-configured `pactRead` seam. Hex palette.
+ *
+ * The balance toggle has THREE modes (docs/work/unity-balance-column/
+ * design.md): Stoa, UrStoa, and Unity — `stoa-ns.UNITY` summed across all ten
+ * chains per key, plus a fleet-wide total (D5). Unity's column distinguishes
+ * "Empty" (every chain answered, no rows) from a chain that did not answer at
+ * all (D3), because an unknown chain presented as zero understates what the
+ * user holds in silence. Unity is the only surface in the system that can
+ * answer "how much Unity do I hold, anywhere": the consumer app's Unity page
+ * is scoped to the payment key of the selected Ouronet account.
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -39,6 +48,8 @@ import { IconCopyBtn, IconStoaExplorerBtn, IconDeleteBtn } from "../internal/Ico
 import { useStoaChainBalances, type StoaAccountBalances } from "../internal/useStoaChainBalances.js";
 import { useKadenaBalances } from "../internal/useKadenaBalances.js";
 import { useUrStoaBalances, type UrStoaAccountBalances } from "../internal/useUrStoaBalances.js";
+import { useUnityBalances, type UnityAccountBalances } from "../internal/useUnityBalances.js";
+import type { ChainReadState } from "../internal/chainReadState.js";
 import { CodexModalShell } from "../internal/CodexModalShell.js";
 import { StoaAddressHighlight } from "../internal/StoaAddressHighlight.js";
 import { TransferUrStoaModal } from "../internal/TransferUrStoaModal.js";
@@ -163,10 +174,144 @@ const sharedActionIconStyle: React.CSSProperties = { width: 15, height: 15 };
 const BALANCE_EMBLEM: Record<BalanceMode, { glyph: string; color: string }> = {
   stoa: { glyph: "❖", color: "#eab308" },
   urstoa: { glyph: "✦", color: "#9ca3af" },
+  // Unity (docs/work/unity-balance-column/design.md D1). TWO deliberate
+  // departures from the two lines above, both of which exist because the
+  // consumer app's handoff got this exact pair of values wrong:
+  //
+  //  • `String.fromCodePoint(0x1ee4)`, not a pasted literal — the explorer's
+  //    house convention (`StoaExplorer/frontend-stoa/src/lib/unity.ts:14`,
+  //    whose own comment records replacing an earlier U+1368 over tofu risk)
+  //    because it is greppable and reviewable without trusting the reader's
+  //    font. Unity is `Ụ` U+1EE4 — LATIN CAPITAL LETTER U WITH DOT BELOW —
+  //    and the consumer has `Ṳ` U+1E72 (DIAERESIS below) in three places
+  //    including a test that asserts it, so a green test pins the wrong
+  //    glyph there. U+1EE4 vs U+1E72 is precisely the confusion the
+  //    fromCodePoint convention exists to prevent, which is why it wins here
+  //    over local consistency with the two pasted literals above.
+  //
+  //  • `#22d3ee` is a DECISION, not a lookup. No Unity brand hex exists
+  //    anywhere in the workspace: the explorer colours Unity with Tailwind
+  //    CLASSES only (`text-cyan-600 dark:text-cyan-400`) and overrides no
+  //    `--color-cyan-*`, so those resolve to stock v4 ≈ #0891b2 light /
+  //    #22d3ee dark. We take the DARK step because this panel is dark, and
+  //    it separates cleanly from the yellow and grey in the same column.
+  //    NOT `#4eb3e8` (the consumer's screenshot-sampled value — matches
+  //    neither step) and NOT `#8c6329` (the EMBLEM colour, documented as the
+  //    mean RGB of non-background pixels of a photographed gold mark, not a
+  //    UI colour). One line to change here if a real token ever appears.
+  unity: { glyph: String.fromCodePoint(0x1ee4), color: "#22d3ee" },
 };
 
-/** The Stoa/UrStoa header toggle's two states. */
-type BalanceMode = "stoa" | "urstoa";
+/** The toggle's modes in display order, and their labels. */
+const BALANCE_MODES = ["stoa", "urstoa", "unity"] as const;
+const BALANCE_MODE_LABEL: Record<BalanceMode, string> = { stoa: "Stoa", urstoa: "UrStoa", unity: "Unity" };
+
+/**
+ * The toggle's segments as ONE exported list, so this component's own inline
+ * pills (desktop header + the uncontrolled mobile summary row) and
+ * `ChainwebPanel`'s seam medallion — which drives the controlled `balanceMode`
+ * prop from a different component tree — cannot disagree about how many modes
+ * exist or what they are called. Adding a mode is one edit here.
+ *
+ * The medallion deliberately does NOT take this component's Kadena label
+ * morph ("Stoa" → "Kadena"): the morph belongs to the pill that sits next to
+ * the Kadena-mode balances, and the medallion never had it.
+ */
+export const BALANCE_MODE_SEGMENTS: readonly { id: BalanceMode; label: string }[] =
+  BALANCE_MODES.map((id) => ({ id, label: BALANCE_MODE_LABEL[id] }));
+
+/** The balance toggle's three states (design.md D4 — Unity is a third
+ *  SEGMENT of the toggle, not a third state of a cycling control).
+ *  Exported so `ChainwebPanel`, which owns the medallion that drives the
+ *  controlled `balanceMode` prop, cannot drift out of sync with it. */
+export type BalanceMode = "stoa" | "urstoa" | "unity";
+
+/**
+ * Unity's own emblem span (design.md D1) — the glyph and the colour live in
+ * `BALANCE_EMBLEM.unity` with the full reasoning; this is just the one render
+ * shape both the fleet-wide total and the full-screen detail use.
+ */
+const UnityEmblem = ({ size = 14, testId }: { size?: number; testId?: string }) => (
+  <span
+    data-testid={testId}
+    style={{ color: BALANCE_EMBLEM.unity.color, fontSize: size, lineHeight: 1, flexShrink: 0 }}
+  >
+    {BALANCE_EMBLEM.unity.glyph}
+  </span>
+);
+
+/** The two counts any shortfall disclosure needs — the structural subset
+ *  `ChainReadTotals` (one key) and `FleetTotal` (every key) share. */
+type ChainCoverage = { answeredChains: number; unknownChains: number };
+
+/**
+ * "across 8 of 10 chains" — the shortfall disclosure (design.md D3).
+ *
+ * `null` when every chain answered (or when there are no totals yet), so the
+ * caller renders NOTHING rather than a reassuring "across 10 of 10". Derived
+ * from the totals themselves (never a hard-coded chain count): an `unknown`
+ * chain is excluded from the sum, so the surface has to say how many were
+ * excluded or it is understating in silence.
+ *
+ * THE single source of this wording, for every column and both surfaces — two
+ * columns in one panel describing the same failure differently is the drift
+ * design.md D2 exists to prevent.
+ */
+const chainShortfall = (t: ChainCoverage | undefined): string | null =>
+  t && t.unknownChains > 0 ? `across ${t.answeredChains} of ${t.answeredChains + t.unknownChains} chains` : null;
+
+/**
+ * The per-chain totals the ON-SCREEN column reads: Unity's own bundle in Unity
+ * mode, coin's (Stoa or Kadena) otherwise, and `undefined` for UrStoa, which
+ * has no per-chain read at all (a single vault construct) and therefore has no
+ * shortfall to report rather than a silent one.
+ *
+ * One function, so the list row and the full-screen sheet cannot pick
+ * different bundles for the same mode.
+ */
+const columnTotals = (
+  mode: BalanceMode,
+  bal: ChainCoverage | undefined,
+  uBal: ChainCoverage | undefined,
+): ChainCoverage | undefined => (mode === "urstoa" ? undefined : mode === "unity" ? uBal : bal);
+
+/**
+ * "Empty" is a CLAIM THAT EVERY CHAIN ANSWERED (design.md D3) — so a key with
+ * even one silent chain never reads Empty, it reads its total plus the
+ * shortfall. The read layer already forfeits `isEmpty` when a chain is silent
+ * (`totalsOf`); the second clause here is belt-and-braces, and says out loud
+ * which of the two facts this branch is about.
+ *
+ * Shared by the Unity AND the Stoa/Kadena column (design.md D2, acceptance
+ * criterion 6) — one rule, so the two cannot disagree about when a key is
+ * allowed to be called empty.
+ */
+const isColumnEmpty = (t: { isEmpty: boolean; unknownChains: number } | undefined): boolean =>
+  !t || (t.isEmpty && t.unknownChains === 0);
+
+/**
+ * One per-chain grid cell (design.md D3). THREE outcomes, three marks — the
+ * whole point of the three-state primitive is that a grid cell can no longer
+ * present "the chain did not answer" as a zero:
+ *
+ *   "?"  unknown — not counted in the total, and says so on hover
+ *   "✗"  empty   — the chain answered, no row (the coin grid's own long-
+ *                  standing mark for an account absent on a chain, kept)
+ *   n    ok      — a real figure
+ *
+ * Used by EVERY mode's grid, not just Unity's (design.md D2): coin's cell used
+ * to be driven by `exists` alone, which is false for both of the first two
+ * states, so a chain that never answered rendered the identical ✗ an honest
+ * zero does. A cell that cannot tell those apart is the per-chain form of the
+ * same understatement the totals had.
+ */
+const chainStateCell = (
+  v: { balance: number; state: ChainReadState } | undefined,
+): { val: string; color: string; title?: string } => {
+  if (!v || v.state === "unknown") return { val: "?", color: "#888", title: "This chain did not answer — excluded from the total, not counted as zero" };
+  if (v.state === "empty") return { val: "✗", color: "#c0392b" };
+  return { val: v.balance === 0 ? "0.0" : fmt12(v.balance), color: v.balance === 0 ? "#555" : "#ceac5f" };
+};
 
 /** Every k: address's public key IS its address suffix — there is no separate
  *  lookup. Non-`k:` addresses (u:/c:/w:) have no single public key, so the
@@ -530,8 +675,10 @@ export interface StoaAccountsTabProps {
    */
   subTab?: "codex" | "watch";
   onSubTabChange?: (subTab: "codex" | "watch") => void;
-  /** Controlled Stoa/UrStoa balance mode — same pair/reasoning as `subTab`
-   *  above, for the OTHER medallion. */
+  /** Controlled Stoa/UrStoa/Unity balance mode — same pair/reasoning as
+   *  `subTab` above, for the OTHER medallion. Three modes since the Unity
+   *  column (docs/work/unity-balance-column/design.md D4); `BalanceMode` is
+   *  exported so the driving side cannot widen one end only. */
   balanceMode?: BalanceMode;
   onBalanceModeChange?: (mode: BalanceMode) => void;
   /**
@@ -608,12 +755,17 @@ export interface StoaAccountsTabProps {
 
 /* ─────────────── Address row ─────────────── */
 function AddressRow({
-  entry, bal, urBal, mode, loading, onRemove, onRelabel, onActionSuccess, selected, onSelect, onExpand, seedBadge,
+  entry, bal, urBal, uBal, mode, loading, onRemove, onRelabel, onActionSuccess, selected, onSelect, onExpand, seedBadge,
   activeNetwork = "stoa", allCodexAddresses,
 }: {
   entry: AddrEntry;
   bal: StoaAccountBalances | undefined;
   urBal: UrStoaAccountBalances | undefined;
+  /** Unity's own three-state bundle (design.md D3) — a SEPARATE slot from
+   *  `bal`, deliberately: Unity's per-chain reads distinguish "the chain
+   *  answered and there is no row" from "the chain did not answer", and
+   *  folding it into the coin bundle would lose that. */
+  uBal: UnityAccountBalances | undefined;
   mode: BalanceMode;
   loading: boolean;
   /** 2026-09-26: hides the "Send STOA" action while viewing Kadena-mode
@@ -692,17 +844,45 @@ function AddressRow({
   // 2026-09-27: Kadena mode's total is real KDA, not STOA — the unit word
   // must say so, not just the number.
   const balanceUnit = activeNetwork === "kadena" ? "KDA" : "STOA";
+  // The "every chain answered and none had a row" fact, per column (design.md
+  // D3). A silent chain forfeits that claim, so such a key shows its
+  // (unknown-excluded) total plus `shortfall` instead of reading Empty and
+  // telling the user they hold nothing.
+  const unityEmpty = isColumnEmpty(uBal);
+  const stoaEmpty = isColumnEmpty(bal);
+  /**
+   * The shortfall disclosure for whichever column is on screen (design.md D2,
+   * acceptance criterion 6). The Stoa column holding `unknownChains` and
+   * rendering none of it, while Unity right next to it disclosed the same
+   * failure, was exactly the two-columns-disagree pattern D2 exists to stop —
+   * so this is the shared helper's output, not a Unity-only line.
+   */
+  const shortfall = chainShortfall(columnTotals(mode, bal, uBal));
+  // (`!uBal ||` is redundant with `isColumnEmpty`'s own first clause and kept
+  //  only so TypeScript narrows the optional away on the else branch.)
+  const unityLabel = !uBal || unityEmpty ? "Empty" : `${fmt12(uBal.total)} UNITY`;
   const totalLabel =
     mode === "urstoa"
       ? !urBal || !urBal.exists ? "Empty" : `${fmt12(urBal.balance)} [${fmt12(urBal.staked)}]`
-      : !bal || bal.isEmpty ? "Empty" : bal.total === 0 ? `0.0 ${balanceUnit}` : `${fmt12(bal.total)} ${balanceUnit}`;
+      : mode === "unity"
+        ? unityLabel
+        : !bal || stoaEmpty ? "Empty" : bal.total === 0 ? `0.0 ${balanceUnit}` : `${fmt12(bal.total)} ${balanceUnit}`;
   const totalColor =
     mode === "urstoa"
       // Gold whenever the account holds ANY value — liquid, staked, or
       // unclaimed earnings. A large STAKED balance with zero currently-liquid
       // balance is not "empty" and must not render gray.
       ? urBal && urBal.exists && (urBal.balance > 0 || urBal.staked > 0 || urBal.earnings > 0) ? "#ceac5f" : "#555"
-      : bal && !bal.isEmpty && bal.total > 0 ? "#ceac5f" : "#555";
+      : mode === "unity"
+        // Same gold/grey rule the Stoa column uses — gold only when the key
+        // actually holds Unity.
+        ? !unityEmpty && (uBal?.total ?? 0) > 0 ? "#ceac5f" : "#555"
+        : !stoaEmpty && (bal?.total ?? 0) > 0 ? "#ceac5f" : "#555";
+  // The cross-chain count behind both the mobile `Layers` chip and desktop's
+  // "over N chains" subtitle — Unity reads it off its OWN bundle (the coin
+  // bundle's count would be a different token's spread). Stoa/UrStoa keep
+  // reading `bal`, exactly as before.
+  const chainsWithBalance = (mode === "unity" ? uBal?.chainsWithBalance : bal?.chainsWithBalance) ?? 0;
 
   // Mobile-only balance + mode emblem (design.md §8, the "further optimize"
   // round) — replaces the desktop row's `totalLabel`/" STOA" word in the
@@ -719,14 +899,22 @@ function AddressRow({
       ? !urBal || !urBal.exists
         ? { text: "Empty", emblem: null }
         : { text: `${fmt3(urBal.balance)} [${fmt3(urBal.staked)}]`, emblem: BALANCE_EMBLEM.urstoa }
-      : !bal || bal.isEmpty
-        ? { text: "Empty", emblem: null }
-        : { text: bal.total === 0 ? "0.0" : fmt12(bal.total), emblem: BALANCE_EMBLEM.stoa };
+      : mode === "unity"
+        ? !uBal || unityEmpty
+          ? { text: "Empty", emblem: null }
+          : { text: fmt12(uBal.total), emblem: BALANCE_EMBLEM.unity }
+        : !bal || stoaEmpty
+          ? { text: "Empty", emblem: null }
+          : { text: bal.total === 0 ? "0.0" : fmt12(bal.total), emblem: BALANCE_EMBLEM.stoa };
   // Round 4 owner correction: "balance must be grey coloured, urstoa
   // colour, same colour as the logo dark silvery grey" — UrStoa's mobile
   // balance is ALWAYS the emblem's own grey (not the conditional gold/grey
   // `totalColor` desktop uses), regardless of whether it holds value.
-  const mobileTotalColor = mode === "urstoa" ? BALANCE_EMBLEM.urstoa.color : totalColor;
+  // Unity follows UrStoa's own round-4 rule ("balance must be grey coloured,
+  // urstoa colour, same colour as the logo") rather than the conditional
+  // gold/grey: on mobile the figure IS the mode's own colour.
+  const mobileTotalColor =
+    mode === "urstoa" ? BALANCE_EMBLEM.urstoa.color : mode === "unity" ? BALANCE_EMBLEM.unity.color : totalColor;
   // A bare boolean, not a re-inlined `mode === "urstoa"` — the Send/Transfer
   // `PreZbomHint`'s `entrypoint=` ternary condition must not itself contain a
   // quoted string literal, or `zbom-prezbom-launcher-coverage.test.ts`'s
@@ -829,9 +1017,9 @@ function AddressRow({
                 only if it doesn't fit" — no more fixed 50%/3-char cap. */}
             <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
               <StoaAddressHighlight address={entry.address} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: 12 }} />
-              {bal && bal.chainsWithBalance > 1 && (
+              {chainsWithBalance > 1 && (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 2, fontSize: 10, color: "#555", flexShrink: 0 }}>
-                  <Layers style={{ width: 10, height: 10 }} />{bal.chainsWithBalance}
+                  <Layers style={{ width: 10, height: 10 }} />{chainsWithBalance}
                 </span>
               )}
             </div>
@@ -870,7 +1058,16 @@ function AddressRow({
           ) : (
             <>
               <div style={{ fontFamily: MONO, fontSize: 13, fontWeight: 600, color: totalColor }}>{totalLabel}</div>
-              {bal && bal.chainsWithBalance > 1 && <div style={{ fontSize: 10, color: "#555" }}>over {bal.chainsWithBalance} chains</div>}
+              {chainsWithBalance > 1 && <div style={{ fontSize: 10, color: "#555" }}>over {chainsWithBalance} chains</div>}
+              {/* The shortfall (design.md D3) — its OWN line, in the same
+                  "#555" the "over N chains" convention already uses: the
+                  words carry the fact, so no new colour decision is taken
+                  here. Both lines can show at once (a key spread over three
+                  chains WITH a silent fourth is two separate facts).
+                  Not gated on the mode: `shortfall` is already whichever
+                  column is on screen, so Stoa discloses a silent chain in
+                  the SAME words Unity does (design.md D2 / AC6). */}
+              {shortfall && <div style={{ fontSize: 10, color: "#555" }}>{shortfall}</div>}
             </>
           )}
         </div>
@@ -886,7 +1083,11 @@ function AddressRow({
              registry-resolvable one — `PreZbomTooltipCard`'s cycling now
              mixes both kinds in one set, so this still shows up as the
              third cycled variant rather than being silently dropped. */}
-          {publicKey && (mode === "urstoa" || activeNetwork === "stoa") && (
+          {/* `mode !== "unity"`: the Unity column is READ-ONLY (nothing in
+              this package moves Unity — wrap/unwrap live in the consumer app,
+              scoped to the payment key), and a "Send STOA" button sitting
+              next to a Unity figure invites sending the wrong token. */}
+          {publicKey && mode !== "unity" && (mode === "urstoa" || activeNetwork === "stoa") && (
             <PreZbomHint
               entrypoint={
                 isUrstoaMode
@@ -981,8 +1182,10 @@ function AddressRow({
             </div>
           )}
 
-          {/* Stoa Balance summary (URC_0028) */}
-          {bal?.selectorBalance !== undefined && (
+          {/* Stoa Balance summary (URC_0028) — a STOA figure, so it stays
+              out of the Unity column entirely rather than sitting under a
+              Unity heading. */}
+          {mode !== "unity" && bal?.selectorBalance !== undefined && (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 10, padding: "6px 0", borderBottom: "1px solid #1a1a1a" }}>
               <span style={{ fontSize: 12, color: "#888" }}>Stoa Balance</span>
               <span style={{ fontFamily: MONO, fontSize: 13, color: "#d2d3d4" }}>{bal.selectorBalance.toFixed(8)} STOA</span>
@@ -995,13 +1198,15 @@ function AddressRow({
               rendered even though useKadenaBalances already had it). */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "2px 24px", marginTop: 10 }}>
             {(activeNetwork === "kadena" ? KADENA_CHAINS : STOA_CHAINS).map((chainId: string) => {
-              const c = bal?.perChain[chainId];
-              const val = !c || !c.exists ? "✗" : c.balance === 0 ? "0.0" : fmt12(c.balance);
-              const color = !c || !c.exists ? "#c0392b" : c.balance === 0 ? "#555" : "#ceac5f";
+              // In Unity mode the grid reads Unity's OWN per-chain bundle.
+              // Either way the cell comes from `chainStateCell`, so a chain
+              // that did not answer reads "?" in BOTH columns instead of
+              // wearing coin's ✗ for "answered, no row" (design.md D2/D3).
+              const cell = chainStateCell(mode === "unity" ? uBal?.perChain[chainId] : bal?.perChain[chainId]);
               return (
                 <div key={chainId} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "3px 0" }}>
                   <span style={{ fontSize: 12, color: "#888" }}>Chain {chainId}</span>
-                  <span style={{ fontFamily: MONO, fontSize: 12, color }}>{val}</span>
+                  <span title={cell.title} style={{ fontFamily: MONO, fontSize: 12, color: cell.color }}>{cell.val}</span>
                 </div>
               );
             })}
@@ -1041,12 +1246,13 @@ function AddressRow({
  * inline UrStoa row already exposed via `totalLabel`/vault-action tooltips.
  */
 function MobileAddressFullScreen({
-  entry, bal, urBal, mode, onClose, onRelabel, chainSort, onToggleChainSort,
+  entry, bal, urBal, uBal, mode, onClose, onRelabel, chainSort, onToggleChainSort,
   activeNetwork = "stoa",
 }: {
   entry: AddrEntry;
   bal: StoaAccountBalances | undefined;
   urBal: UrStoaAccountBalances | undefined;
+  uBal: UnityAccountBalances | undefined;
   mode: BalanceMode;
   onClose: () => void;
   onRelabel?: (label: string) => void;
@@ -1063,11 +1269,22 @@ function MobileAddressFullScreen({
   // Bug fix (was: always STOA_CHAINS, 10 entries, even in Kadena mode — a
   // Kadena account's balance on chain 10+ never rendered here even though
   // useKadenaBalances already had it).
-  const chainRows = (activeNetwork === "kadena" ? KADENA_CHAINS : STOA_CHAINS).map((chainId: string) => ({ chainId, c: bal?.perChain[chainId] }));
+  const chainRows = (activeNetwork === "kadena" ? KADENA_CHAINS : STOA_CHAINS).map((chainId: string) => ({
+    chainId,
+    c: mode === "unity" ? uBal?.perChain[chainId] : bal?.perChain[chainId],
+  }));
   const sortedChainRows =
     chainSort === "amount"
       ? [...chainRows].sort((a, b) => (b.c?.exists ? b.c.balance : -1) - (a.c?.exists ? a.c.balance : -1))
       : chainRows;
+  // The header figures (design.md D2/D3) — the same "Empty is a claim that
+  // every chain answered" rule and the same single-source shortfall the list
+  // row applies, for whichever column is on screen. This surface is the one a
+  // user opens to CHECK a total, so it is the last place that may present an
+  // unknown-excluded sum as if it were complete.
+  const unityEmpty = isColumnEmpty(uBal);
+  const stoaEmpty = isColumnEmpty(bal);
+  const shortfall = chainShortfall(columnTotals(mode, bal, uBal));
 
   return (
     <CodexModalShell title="Account Detail" subtitle={entry.sublabel} onClose={onClose} dialogTestId="stoa-address-fullscreen">
@@ -1102,7 +1319,13 @@ function MobileAddressFullScreen({
         </div>
       )}
 
-      {mode === "stoa" ? (
+      {/* `mode !== "urstoa"`, NOT `mode === "stoa"`: Unity belongs on the
+          PER-CHAIN side of this split (its ledger is per-chain, ten chains,
+          exactly like coin's) — the vault trio below is UrStoa's own
+          Liquid/Staked/Earnings shape and means nothing for Unity. Written
+          as the negative so a FOURTH mode lands on the per-chain view by
+          default rather than silently rendering UrStoa's. */}
+      {mode !== "urstoa" ? (
         <>
           {/* Owner correction (design.md §8, the "further optimize round
               3"): "Total Stoa balance, not only the balance on chain 0" —
@@ -1110,12 +1333,24 @@ function MobileAddressFullScreen({
               ONE chain's worth, not the account's real cross-chain total;
               `bal.total` is the actual sum across every STOA_CHAINS entry
               (the SAME figure the list row's own balance already shows). */}
-          {bal && !bal.isEmpty && (
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, padding: "8px 0", borderBottom: "1px solid #1a1a1a" }}>
+          {mode !== "unity" && bal && !stoaEmpty && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, justifyContent: "space-between", marginBottom: 12, padding: "8px 0", borderBottom: "1px solid #1a1a1a" }}>
               <span style={{ fontSize: 13, color: "#888" }}>
                 {activeNetwork === "kadena" ? "Total Kadena Balance" : "Total Stoa Balance"}
               </span>
+              {/* The same disclosure, in the same words and the same "#555",
+                  the Unity header below gives (design.md D2 / AC6) — a total
+                  that excludes a silent chain says so in BOTH columns. */}
+              {shortfall && <span style={{ fontSize: 11, color: "#555" }}>{shortfall}</span>}
               <span style={{ fontFamily: MONO, fontSize: 14, color: "#d2d3d4" }}>{fmt12(bal.total)} {balanceUnit}</span>
+            </div>
+          )}
+          {mode === "unity" && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, justifyContent: "space-between", marginBottom: 12, padding: "8px 0", borderBottom: "1px solid #1a1a1a" }}>
+              <span style={{ fontSize: 13, color: "#888" }}>Total Unity Balance</span>
+              {shortfall && <span style={{ fontSize: 11, color: "#555" }}>{shortfall}</span>}
+              <span style={{ fontFamily: MONO, fontSize: 14, color: "#d2d3d4" }}>{!uBal || unityEmpty ? "Empty" : fmt12(uBal.total)}</span>
+              <UnityEmblem />
             </div>
           )}
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
@@ -1132,12 +1367,14 @@ function MobileAddressFullScreen({
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {sortedChainRows.map(({ chainId, c }) => {
-              const val = !c || !c.exists ? "✗" : c.balance === 0 ? "0.0" : fmt12(c.balance);
-              const color = !c || !c.exists ? "#c0392b" : c.balance === 0 ? "#555" : "#ceac5f";
+              // One cell helper for every mode (design.md D2/D3): an
+              // unanswered chain reads "?" here too, never coin's ✗ (which
+              // means "answered, no row") and never a 0.0 that looks real.
+              const cell = chainStateCell(c);
               return (
                 <div key={chainId} data-testid={`fullscreen-chain-row-${chainId}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", borderRadius: 10, border: "1px solid #1a1a1a", backgroundColor: "#0d0d0d" }}>
                   <span style={{ fontSize: 14, color: "#888" }}>Chain {chainId}</span>
-                  <span style={{ fontFamily: MONO, fontSize: 14, color }}>{val}</span>
+                  <span title={cell.title} style={{ fontFamily: MONO, fontSize: 14, color: cell.color }}>{cell.val}</span>
                 </div>
               );
             })}
@@ -1280,8 +1517,13 @@ export function StoaAccountsTab({
   // UrStoa view on screen. The pill's own onClick already prevents
   // SELECTING "urstoa" while in Kadena mode — this covers the one path that
   // doesn't go through that click handler.
+  // `!== "stoa"` rather than `=== "urstoa"`: Unity is a `stoa-ns` module on
+  // StoaChain's own ten chains and has no Kadena-mainnet existence either, so
+  // every non-Stoa mode bounces back the same way. Written as the negative so
+  // a future mode is forced to opt IN to Kadena rather than silently showing
+  // StoaChain figures under a "Kadena" switch.
   useEffect(() => {
-    if (activeNetwork === "kadena" && balanceMode === "urstoa") setBalanceMode("stoa");
+    if (activeNetwork === "kadena" && balanceMode !== "stoa") setBalanceMode("stoa");
   }, [activeNetwork, balanceMode, setBalanceMode]);
   // MOBILE ONLY (design.md §8, the "further optimize round 2") — the
   // currently SELECTED entry (medallion lit, shared action row tied to it),
@@ -1563,6 +1805,7 @@ export function StoaAccountsTab({
             entry={row.entry}
             bal={byAddress[row.entry.address]}
             urBal={urByAddress[row.entry.address]}
+            uBal={unityByAddress[row.entry.address]}
             mode={balanceMode}
             activeNetwork={activeNetwork}
             loading={rowLoading(row.entry.address)}
@@ -1590,6 +1833,7 @@ export function StoaAccountsTab({
           entry={{ address: w.address, sublabel: w.label || "", watchId: w.id }}
           bal={byAddress[w.address]}
           urBal={urByAddress[w.address]}
+          uBal={unityByAddress[w.address]}
           mode={balanceMode}
           activeNetwork={activeNetwork}
           loading={rowLoading(w.address)}
@@ -1668,10 +1912,21 @@ export function StoaAccountsTab({
     error: urError,
     refresh: urRefresh,
   } = useUrStoaBalances(allAddresses, stoaChainConnected && activeNetwork === "stoa" && balanceMode === "urstoa");
+  // Unity (docs/work/unity-balance-column/design.md) — gated exactly like the
+  // UrStoa read above: ten chains' worth of reads is not something to pay for
+  // while nobody is looking at the column. `stoa-ns.UNITY` exists only on
+  // StoaChain, so Kadena mode never issues it either.
+  const {
+    byAddress: unityByAddress,
+    fleetTotal: unityFleetTotal,
+    loading: unityLoading,
+    error: unityError,
+    refresh: unityRefresh,
+  } = useUnityBalances(allAddresses, stoaChainConnected && activeNetwork === "stoa" && balanceMode === "unity");
 
-  const activeLoading = balanceMode === "urstoa" ? urLoading : loading;
-  const activeError = balanceMode === "urstoa" ? urError : error;
-  const activeRefresh = balanceMode === "urstoa" ? urRefresh : refresh;
+  const activeLoading = balanceMode === "urstoa" ? urLoading : balanceMode === "unity" ? unityLoading : loading;
+  const activeError = balanceMode === "urstoa" ? urError : balanceMode === "unity" ? unityError : error;
+  const activeRefresh = balanceMode === "urstoa" ? urRefresh : balanceMode === "unity" ? unityRefresh : refresh;
 
   const totalCodex = codexAddresses.length;
   useEffect(() => {
@@ -1709,7 +1964,11 @@ export function StoaAccountsTab({
 
   // Per-row loading flag, sourced from whichever balance hook is active.
   const rowLoading = (addr: string) =>
-    balanceMode === "urstoa" ? urLoading && !urByAddress[addr] : loading && !byAddress[addr];
+    balanceMode === "urstoa"
+      ? urLoading && !urByAddress[addr]
+      : balanceMode === "unity"
+        ? unityLoading && !unityByAddress[addr]
+        : loading && !byAddress[addr];
 
   // MOBILE ONLY: resolve an address back to its full `AddrEntry` (+ watchId,
   // for the shared action row's Delete button) — shared by the selection
@@ -1784,14 +2043,15 @@ export function StoaAccountsTab({
         })}
       </div>
       <div style={{ display: "flex", flex: 1, borderRadius: 8, border: "1px solid #262626", overflow: "hidden" }}>
-        {(["stoa", "urstoa"] as const).map((m) => {
+        {BALANCE_MODES.map((m) => {
           // Kadena mode (2026-09-26): "UrStoa" doesn't exist on real Kadena
           // mainnet (see the `activeNetwork` prop's own doc comment) — its
           // segment is disabled, and "Stoa" morphs into "Kadena" naming,
           // exactly per owner directive ("make the selector Stoa/Urstoa
-          // disabled and morphed to Kadena in naming").
-          const disabled = activeNetwork === "kadena" && m === "urstoa";
-          const label = activeNetwork === "kadena" && m === "stoa" ? "Kadena" : m === "stoa" ? "Stoa" : "UrStoa";
+          // disabled and morphed to Kadena in naming"). Unity (a `stoa-ns`
+          // module, StoaChain-only) disables on the same rule.
+          const disabled = activeNetwork === "kadena" && m !== "stoa";
+          const label = activeNetwork === "kadena" && m === "stoa" ? "Kadena" : BALANCE_MODE_LABEL[m];
           return (
             <button key={m} type="button" aria-pressed={balanceMode === m} disabled={disabled}
               onClick={() => { if (!disabled) setBalanceMode(m); }}
@@ -1803,6 +2063,43 @@ export function StoaAccountsTab({
       </div>
     </div>
   );
+
+  /**
+   * D5 — the fleet-wide Unity total: "how much Unity do I hold, anywhere",
+   * which nothing else in the system answers (the consumer app's Unity page
+   * is scoped to the payment key of the currently-selected Ouronet account,
+   * because that is what wrap/unwrap move). Derived by the read layer from
+   * the per-key reads already in hand — no extra chain traffic.
+   *
+   * It must SAY when chains were excluded (design.md D5): a fleet total that
+   * silently omits a dead chain is the same understatement defect one level
+   * up from the row. Rendered on BOTH mobile and desktop (unlike this
+   * component's inline pills, which mobile hides once `ChainwebPanel` drives
+   * the medallions) — the figure is the point of the column, not chrome.
+   */
+  const unityFleetLine =
+    balanceMode !== "unity" ? null : (
+      <div
+        data-testid="unity-fleet-total"
+        style={{
+          flexShrink: 0, display: "flex", alignItems: "center", gap: 8,
+          padding: isMobile ? "6px 10px" : "12px 16px",
+          borderRadius: isMobile ? 8 : 12, border: "1px solid #262626", backgroundColor: "#0a0a0a",
+        }}
+      >
+        <span style={{ fontSize: isMobile ? 10 : 12, color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>
+          Unity · all keys
+        </span>
+        <div style={{ flex: 1, minWidth: 0 }} />
+        {unityFleetTotal.unknownChains > 0 && (
+          <span style={{ fontSize: 10, color: "#555", whiteSpace: "nowrap" }}>{chainShortfall(unityFleetTotal)}</span>
+        )}
+        <span style={{ fontFamily: MONO, fontSize: isMobile ? 12 : 14, fontWeight: 600, color: unityFleetTotal.total > 0 ? "#d2d3d4" : "#555" }}>
+          {fmt12(unityFleetTotal.total)}
+        </span>
+        <UnityEmblem size={isMobile ? 12 : 14} testId="unity-emblem" />
+      </div>
+    );
 
   // MOBILE ONLY — owner correction round 7: "the remainder of the control
   // buttons, 3 on stoa, 6 urstoa i would make then vertical buttons on the
@@ -1827,7 +2124,10 @@ export function StoaAccountsTab({
   // topic) — this slot shows the Stoa/UrStoa Send-or-Transfer toggle in Stoa
   // mode; Kadena mode gets its own separate "Send KDA" slot below instead
   // (mirrors `AddressRow`'s own identical split on its per-row action).
-  const showSendSlot = !noSelection && !!selectedPublicKey && activeNetwork === "stoa";
+  // `balanceMode !== "unity"`: see `AddressRow`'s own gate — the Unity column
+  // is read-only, and "Send STOA" next to a Unity figure invites sending the
+  // wrong token.
+  const showSendSlot = !noSelection && !!selectedPublicKey && activeNetwork === "stoa" && balanceMode !== "unity";
   const showSendKadenaSlot = !noSelection && !!selectedPublicKey && activeNetwork === "kadena";
   const showVaultSlots = showSendSlot && balanceMode === "urstoa";
   const edgeStackYPosition: React.CSSProperties = zone3AnchorTarget
@@ -1928,9 +2228,9 @@ export function StoaAccountsTab({
                 when activeNetwork==="kadena" (see the prop's own doc
                 comment: UrStoa has no Kadena-mainnet equivalent). */}
             <div style={{ display: "inline-flex", borderRadius: 8, border: "1px solid #262626", overflow: "hidden" }}>
-              {(["stoa", "urstoa"] as const).map((m) => {
-                const disabled = activeNetwork === "kadena" && m === "urstoa";
-                const label = activeNetwork === "kadena" && m === "stoa" ? "Kadena" : m === "stoa" ? "Stoa" : "UrStoa";
+              {BALANCE_MODES.map((m) => {
+                const disabled = activeNetwork === "kadena" && m !== "stoa";
+                const label = activeNetwork === "kadena" && m === "stoa" ? "Kadena" : BALANCE_MODE_LABEL[m];
                 return (
                   <button
                     key={m}
@@ -1971,6 +2271,8 @@ export function StoaAccountsTab({
           </div>
         </>
       )}
+
+      {unityFleetLine}
 
       {isMobile ? (
         <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -2135,6 +2437,7 @@ export function StoaAccountsTab({
                     entry={e}
                     bal={byAddress[e.address]}
                     urBal={urByAddress[e.address]}
+                    uBal={unityByAddress[e.address]}
                     mode={balanceMode}
                     activeNetwork={activeNetwork}
                     loading={rowLoading(e.address)}
@@ -2173,6 +2476,7 @@ export function StoaAccountsTab({
                 entry={{ address: w.address, sublabel: w.label || "", watchId: w.id }}
                 bal={byAddress[w.address]}
                 urBal={urByAddress[w.address]}
+                uBal={unityByAddress[w.address]}
                 mode={balanceMode}
                 activeNetwork={activeNetwork}
                 loading={rowLoading(w.address)}
@@ -2222,6 +2526,7 @@ export function StoaAccountsTab({
             entry={fullScreenEntry}
             bal={byAddress[fullScreenEntry.address]}
             urBal={urByAddress[fullScreenEntry.address]}
+            uBal={unityByAddress[fullScreenEntry.address]}
             mode={balanceMode}
             onClose={() => setFullScreenAddress(null)}
             onRelabel={fullScreenEntry.watchId ? (label) => {

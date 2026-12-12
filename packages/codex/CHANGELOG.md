@@ -40,6 +40,41 @@ in your codex, could not be put in front of you at all.
   account-selector read excludes APOLLO by design, so such a row could never
   resolve its guard or payment key and would claim to be mid-sync forever.
 
+**Unity is now visible on every key.** The Blockchain Accounts balance toggle
+offered `Stoa | UrStoa`; Unity was absent, so a user holding Unity on any key
+other than the payment key of the currently-selected Ouronet account had no way
+to see it at all — that one key is what wrap/unwrap move, and the codex is the
+only surface that enumerates every key the user owns. Unity reads
+`(stoa-ns.UNITY.get-balance "<addr>")`, `try`-wrapped (the real `get-balance`
+is a bare `with-read`, so an account with no row RAISES rather than returning
+`0.0` — which is the common case), once per chain across all ten, summed per
+key, plus a fleet-wide total that answers "how much Unity do I hold, anywhere".
+Rendered as `Ụ` (U+1EE4 — the explorer's own `String.fromCodePoint(0x1ee4)`,
+not the U+1E72 that is easy to mistake it for) in `#22d3ee`. The toggle's
+control was binary by construction; it is now N always-visible, independently
+tappable segments, because a single medallion cycling its own label had already
+been built once and rejected as a regression. The Unity column hides the
+`Send STOA` action — nothing here moves Unity, and a STOA send beside a Unity
+figure is a mis-send trap.
+
+**BEHAVIOUR CHANGE — a chain that did not answer is no longer counted as zero.**
+The per-key balance columns now carry a three-state result per chain:
+`ok` (answered, has a row) / `empty` (answered, no row) / `unknown` (did not
+answer). Previously the `coin` column could not tell these apart in three
+separate ways, all silent: the ten chain reads were a `Promise.all`, so ONE
+chain throwing rejected the whole batch and blanked the column for every
+address; the in-Pact `try` returns `{balance: 0, exists: false}`, which is also
+how "account absent on this chain" is reported, so any per-account failure wore
+that same shape; and a successful-but-short response gave `exists: false` and
+`total += 0`. Now the fan-out is `Promise.allSettled` (a dead chain marks THAT
+chain unknown and the other nine still report), an unknown chain is never summed
+as zero, totals disclose their coverage ("across 9 of 10 chains"), an unknown
+per-chain cell reads `?` rather than `0.0`, and "Empty" is reserved for the case
+where every chain answered and none had a row — because "nobody answered" and
+"nothing there" are different facts. The three-state fields are REQUIRED on the
+shared type, so a future producer cannot omit them and have its readers quietly
+infer a zero.
+
 **BEHAVIOUR CHANGE — an account whose guard is satisfiable only by a PURE
 KEYPAIR is now correctly recognised.** Eleven `buildCodexPubSet` call sites
 (`SigningZone`, `AuthPathZone`, six ZBOM modals, `PatronSpend`'s auto-select

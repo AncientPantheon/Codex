@@ -24,7 +24,12 @@ import { MemoryCodexAdapter } from "@ancientpantheon/codex-ouronet/adapters";
 import { useCodex, useStoaChainSeeds } from "@ancientpantheon/codex-ouronet/hooks";
 import { StoaAccountsTab } from "@ancientpantheon/codex-ouronet/ui";
 import type { IStoaChainSeed } from "@ancientpantheon/codex-ouronet/types";
-import { setPactReader } from "@stoachain/stoa-core/reads";
+// One `exists: false` row per requested address — the faithful all-empty
+// answer for a batched `map`/`try` balance read, which is what the chain
+// really returns. A `{ data: [] }` stub is a FAILED read (the three-state
+// classifier calls it `unknown`), not an empty account: see the helper's own
+// doc comment and docs/work/unity-balance-column/design.md D2.
+import { setEmptyPactReader } from "./fixtures/pactReadStubs.js";
 import {
   MASTER_CHAINWEB_SEED,
   FORMER_MASTER_CHAINWEB_SEED,
@@ -35,7 +40,7 @@ import type { CodexMasterSeed, MigrationProgress } from "@ancientpantheon/codex-
 // which defaults to the REAL NETWORK — stubbed (never `vi.mock`ed) exactly as
 // `ui-stoa-accounts-tab.test.tsx` does, so these specs stay hermetic.
 beforeEach(() => {
-  setPactReader(async () => ({ result: { data: [] } }) as never);
+  setEmptyPactReader();
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] }));
 });
 afterEach(() => cleanup());

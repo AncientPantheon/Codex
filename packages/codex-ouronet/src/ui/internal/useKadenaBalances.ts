@@ -81,7 +81,14 @@ export function useKadenaBalances(
             const entry = sourcePerChain[chainId];
             const exists = entry?.exists === true;
             const balance = exists ? (entry?.balance ?? 0) : 0;
-            perChain[chainId] = { balance, exists };
+            // STATE IS DECLARED, NOT OMITTED. This source reports no unknowns BY
+            // CONSTRUCTION (see the comment above: an absent chain means
+            // `exists:false`, not "did not answer"), so it can say so in the
+            // shared three-state vocabulary rather than leaving the field off
+            // and relying on every reader to infer it. Omitting it is how the
+            // "a failed read is not zero" guarantee silently degrades back to
+            // the old behaviour one new reader at a time.
+            perChain[chainId] = { balance, exists, state: exists ? "ok" : "empty" };
             if (exists) anyExists = true;
             total += balance;
             if (exists && balance > 0) chainsWithBalance++;
@@ -91,6 +98,10 @@ export function useKadenaBalances(
             total,
             chainsWithBalance,
             isEmpty: !anyExists,
+            // Every KADENA_CHAINS entry is accounted for above, and none can be
+            // `unknown` here, so these are exact rather than absent.
+            unknownChains: 0,
+            answeredChains: KADENA_CHAINS.length,
             // No Kadena equivalent of the O-UI-SEVEN selector read — see this
             // file's own doc comment.
             selectorBalance: undefined,

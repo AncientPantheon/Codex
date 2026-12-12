@@ -18,6 +18,14 @@ import * as React from "react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor, within } from "@testing-library/react";
 import { setPactReader } from "@stoachain/stoa-core/reads";
+// The faithful all-empty answer for a batched `map`/`try` balance read: ONE
+// `exists: false` row per requested address, which is what a SUCCESSFUL read
+// of that code always returns. `{ data: [] }` is only producible by a failed
+// or short response, and the three-state classifier rightly calls that
+// `unknown` — so a stub that used it to mean "this account holds nothing" was
+// asserting against a response the chain cannot give (see the helper's own
+// doc comment, and docs/work/unity-balance-column/design.md D2).
+import { emptyBatchedRead, setEmptyPactReader } from "./fixtures/pactReadStubs.js";
 
 import { CodexProvider } from "@ancientpantheon/codex-ouronet/provider";
 import { MemoryCodexAdapter } from "@ancientpantheon/codex-ouronet/adapters";
@@ -49,7 +57,7 @@ vi.mock("@stoachain/kadena-stoic-legacy/client", async (importOriginal) => {
 // mocked for the still-selectable Pact path (see the "explicitly selecting the
 // Pact source" test below).
 beforeEach(() => {
-  setPactReader(async () => ({ result: { data: [] } }) as never);
+  setEmptyPactReader();
   kadenaDirtyRead.mockReset().mockResolvedValue({ result: { status: "success", data: [] } });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] }));
 });
@@ -317,7 +325,7 @@ describe("<ChainwebPanel> — mobile: refresh button relocated onto the category
     let coinReadCount = 0;
     setPactReader(async (code: string) => {
       if (code.includes("coin.get-balance")) coinReadCount++;
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     // Needs at least one address, or `useStoaChainBalances` never issues a
     // read at all (its own empty-address-list guard) — nothing to refresh.

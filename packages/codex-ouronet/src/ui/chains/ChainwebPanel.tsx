@@ -40,7 +40,11 @@ import type { PanelProps } from "@ancientpantheon/codex-ui";
 import { useStoaChainSeeds } from "../../hooks/index.js";
 import { SeedWordsTab } from "../tabs/SeedWordsTab.js";
 import { PureKeypairsTab } from "../tabs/PureKeypairsTab.js";
-import { StoaAccountsTab } from "../tabs/StoaAccountsTab.js";
+// The segment LIST and its mode type both come from `StoaAccountsTab`: it
+// owns the controlled `balanceMode` prop this panel drives, so a mode added
+// on one side only is a type error rather than a dead segment (design.md D4
+// — "both ends change together").
+import { StoaAccountsTab, BALANCE_MODE_SEGMENTS, type BalanceMode } from "../tabs/StoaAccountsTab.js";
 
 /** The Chainweb panel's categories, in display order. */
 const CATEGORIES = ["seeds", "pure-keys", "accounts"] as const;
@@ -77,21 +81,32 @@ const CATEGORY_ROW_HEIGHT = 40;
  * as `SeamMedallion` (see its doc comment for the `edge`/`edgeRailTarget`/
  * `offset` reasoning — identical here), just two adjacent buttons sharing
  * one pill shell instead of one.
+ *
+ * N SEGMENTS (docs/work/unity-balance-column/design.md D4): the control was
+ * binary BY CONSTRUCTION — `active: "left" | "right"`, two labels, two
+ * handlers, one divider — and Unity needs a THIRD balance mode. The owner
+ * correction quoted above is exactly what forbids the compact alternative
+ * (one segment whose label cycles Stoa → UrStoa → Unity): that is round 7's
+ * rejected design with a longer cycle. So the shape generalizes to a
+ * `segments` list, every entry ALWAYS VISIBLE and independently tappable,
+ * dividers interleaved between adjacent pairs. A two-entry list renders the
+ * byte-identical DOM it always did (button · divider · button — `Fragment`
+ * contributes no node), which is what keeps the Codex/Watched medallion
+ * looking and behaving exactly as before.
  */
-function SplitSeamMedallion({
+function SplitSeamMedallion<T extends string>({
   edge, align, accent, edgeRailTarget, offset = 14,
-  leftLabel, rightLabel, active, onSelectLeft, onSelectRight,
+  segments, active, onSelect,
 }: {
   edge: "top" | "bottom";
   align: "left" | "right" | "center";
   accent: string;
   edgeRailTarget?: Element | null;
   offset?: number;
-  leftLabel: React.ReactNode;
-  rightLabel: React.ReactNode;
-  active: "left" | "right";
-  onSelectLeft: () => void;
-  onSelectRight: () => void;
+  /** In display order, left to right. Two entries = the original control. */
+  segments: readonly { id: T; label: React.ReactNode }[];
+  active: T;
+  onSelect: (id: T) => void;
 }) {
   const edgeStyle: React.CSSProperties = edge === "top" ? { top: 0 } : { bottom: 0 };
   const alignStyle: React.CSSProperties =
@@ -121,23 +136,19 @@ function SplitSeamMedallion({
         pointerEvents: "auto",
       }}
     >
-      <button
-        type="button"
-        onClick={onSelectLeft}
-        title={typeof leftLabel === "string" ? leftLabel : undefined}
-        style={segmentStyle(active === "left")}
-      >
-        {leftLabel}
-      </button>
-      <div style={{ width: 1.5, alignSelf: "stretch", backgroundColor: accent }} />
-      <button
-        type="button"
-        onClick={onSelectRight}
-        title={typeof rightLabel === "string" ? rightLabel : undefined}
-        style={segmentStyle(active === "right")}
-      >
-        {rightLabel}
-      </button>
+      {segments.map((segment, i) => (
+        <React.Fragment key={segment.id}>
+          {i > 0 && <div style={{ width: 1.5, alignSelf: "stretch", backgroundColor: accent }} />}
+          <button
+            type="button"
+            onClick={() => onSelect(segment.id)}
+            title={typeof segment.label === "string" ? segment.label : undefined}
+            style={segmentStyle(active === segment.id)}
+          >
+            {segment.label}
+          </button>
+        </React.Fragment>
+      ))}
     </div>
   );
   return edgeRailTarget ? createPortal(pill, edgeRailTarget) : pill;
@@ -360,7 +371,11 @@ export function ChainwebPanel({ fullScreenPortalTarget, zone3AnchorTarget }: Pan
   // a reported handle for Collapse-All), this component just renders the
   // three medallions.
   const [accountsSubTab, setAccountsSubTab] = useState<"codex" | "watch">("codex");
-  const [accountsBalanceMode, setAccountsBalanceMode] = useState<"stoa" | "urstoa">("stoa");
+  // `BalanceMode` is imported from `StoaAccountsTab` rather than re-declared
+  // here: it is that component's CONTROLLED prop, so a mode added on one side
+  // and not the other is a type error instead of a silently dead segment
+  // (design.md D4 — "both ends change together").
+  const [accountsBalanceMode, setAccountsBalanceMode] = useState<BalanceMode>("stoa");
   // The blockchain-read switch (2026-09-26, owner directive: "how do i
   // switch to kadena when i have chainweb as selected blockchain... lets
   // wire first the kadena switch, and read functions"). Owned HERE (not
@@ -584,23 +599,25 @@ export function ChainwebPanel({ fullScreenPortalTarget, zone3AnchorTarget }: Pan
                 offset={20}
                 accent="#ceac5f"
                 edgeRailTarget={zone3AnchorTarget}
-                active={accountsSubTab === "codex" ? "left" : "right"}
-                leftLabel={`Codex ${accountsCounts.codex}`}
-                rightLabel={`Watched ${accountsCounts.watch}`}
-                onSelectLeft={() => setAccountsSubTab("codex")}
-                onSelectRight={() => setAccountsSubTab("watch")}
+                active={accountsSubTab}
+                segments={[
+                  { id: "codex", label: `Codex ${accountsCounts.codex}` },
+                  { id: "watch", label: `Watched ${accountsCounts.watch}` },
+                ]}
+                onSelect={setAccountsSubTab}
               />
+              {/* Three segments since the Unity column (design.md D4) — all
+                  three always visible and directly tappable, never a
+                  cycling label. */}
               <SplitSeamMedallion
                 edge="top"
                 align="right"
                 offset={20}
                 accent="#ceac5f"
                 edgeRailTarget={zone3AnchorTarget}
-                active={accountsBalanceMode === "stoa" ? "left" : "right"}
-                leftLabel="Stoa"
-                rightLabel="UrStoa"
-                onSelectLeft={() => setAccountsBalanceMode("stoa")}
-                onSelectRight={() => setAccountsBalanceMode("urstoa")}
+                active={accountsBalanceMode}
+                segments={BALANCE_MODE_SEGMENTS}
+                onSelect={setAccountsBalanceMode}
               />
               {/* Zone 3's OWN bottom border, half above/half below — owner
                   correction (round 8 follow-up): "the expand/collapse

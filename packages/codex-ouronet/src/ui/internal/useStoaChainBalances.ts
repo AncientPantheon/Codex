@@ -5,7 +5,10 @@
  * Two reads (both routed through the consumer-configured `pactRead` seam):
  *   A. `coin.get-balance` — ONE read per chain (STOA_CHAINS, 0–9), each batching
  *      a `map`/`try` over every address. Drives the per-chain grid + the row
- *      total. A non-existent account on a chain yields {balance:0, exists:false}.
+ *      total. Resolved through the shared THREE-state primitive in
+ *      `chainReadState.ts`: a chain that answered "no row" is `empty` (an
+ *      honest zero), a chain that did not answer is `unknown` and is never
+ *      summed as zero.
  *   B. `ouronet-ns.O-UI-SEVEN.URC_05|StoaAccounts` (getStoaAccountSelectorDataLive,
  *      package-LOCAL — `../../zbom/ouroSelectorReads.js`) — one batched call
  *      over the codex addresses; its `balance` feeds the single "Stoa
@@ -19,6 +22,19 @@
  * Mirrors the `useAccountChainData` hook shape (byAddress / loading / error /
  * refresh). The package owns no reader — reads only work once the consumer has
  * called `setPactReader` at boot (the default reader is the dirty-read failover).
+ *
+ * BEHAVIOUR CHANGE (design.md D2, deliberate): read A's per-chain fan-out was a
+ * `Promise.all`, so ONE chain throwing rejected the whole batch, set `error` and
+ * left `byAddress` untouched — the column blanked for EVERY address instead of
+ * degrading per chain. It is now `Promise.allSettled` via `readEveryChain`, and
+ * the Stoa column ADMITS an unanswered chain (`unknownChains`) rather than
+ * quietly summing it as zero. Applied here and not only to Unity on purpose:
+ * two columns in one panel must not disagree about the same class of failure.
+ *
+ * The existing public field names (`perChain`, `total`, `chainsWithBalance`,
+ * `isEmpty`, `selectorBalance`) are unchanged so consumers need not all move at
+ * once; the new state/count fields are ADDITIVE. `perChain[chainId].exists`
+ * still means "answered, has a row" and is never true for an `unknown` chain.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -26,18 +42,46 @@ import { pactRead } from "@stoachain/stoa-core/reads";
 import { STOA_CHAINS, getPactUrl } from "@stoachain/stoa-core/constants";
 import { getStoaAccountSelectorDataLive } from "../../zbom/ouroSelectorReads.js";
 import { codexClock } from "../../zbom/debouncer/codexClock.js";
+import {
+  readEveryChain,
+  chainReadValue,
+  totalsOf,
+  coerceDecimal,
+  type ChainReadState,
+  type ChainReadValue,
+} from "./chainReadState.js";
 
 export interface ChainBalance {
   balance: number;
+  /** Answered AND has a row. Never true for an `unknown` chain. */
   exists: boolean;
+  /**
+   * Which of the three read states produced this cell (`chainReadState.ts`).
+   *
+   * REQUIRED on purpose. Every producer of this type must say which of the
+   * three answers it has — including `useKadenaBalances`, which reports no
+   * unknowns by construction and therefore declares `exists ? "ok" : "empty"`
+   * explicitly. An optional field would let a future producer omit it and have
+   * its readers infer a zero, which is exactly the "a failed read is not zero"
+   * defect this three-state exists to remove: the compiler now refuses that.
+   */
+  state: ChainReadState;
 }
 export interface StoaAccountBalances {
-  /** chainId ("0".."9") → balance on that chain. */
+  /** chainId ("0".."9") → three-state balance on that chain. */
   perChain: Record<string, ChainBalance>;
+  /** Sum over ANSWERED chains only — an `unknown` chain is never added as 0. */
   total: number;
   chainsWithBalance: number;
-  /** No chain reports the account exists. */
+  /** Every chain answered and none had a row. "Nobody answered" is NOT empty. */
   isEmpty: boolean;
+  /**
+   * Chains that did not answer, so a surface can say "total across 8 of 10
+   * chains". REQUIRED for the same reason as `state` — a producer that cannot
+   * be bothered to count is a producer whose totals cannot be trusted.
+   */
+  unknownChains: number;
+  answeredChains: number;
   /** URC_0028 selector balance (the protocol "Stoa Balance" figure), if read. */
   selectorBalance?: number;
 }
@@ -46,26 +90,6 @@ export interface StoaBalancesView {
   loading: boolean;
   error: string | null;
   refresh: () => void;
-}
-
-/** Pact decimals arrive as number | string | { decimal }. Coerce to number. */
-function coerce(b: unknown): number {
-  if (b == null) return 0;
-  if (typeof b === "number") return b;
-  if (typeof b === "string") return parseFloat(b) || 0;
-  if (typeof b === "object" && b !== null && "decimal" in (b as Record<string, unknown>)) {
-    return parseFloat(String((b as { decimal: unknown }).decimal)) || 0;
-  }
-  return 0;
-}
-
-/** Unwrap a dirty-read response to its data array (shape varies by reader). */
-function rowsOf(res: unknown): Array<{ account?: string; balance?: unknown; exists?: boolean }> {
-  const r = res as { result?: { data?: unknown }; data?: unknown } | unknown[];
-  const data = (r as { result?: { data?: unknown } })?.result?.data
-    ?? (r as { data?: unknown })?.data
-    ?? r;
-  return Array.isArray(data) ? (data as Array<{ account?: string; balance?: unknown; exists?: boolean }>) : [];
 }
 
 /**
@@ -95,18 +119,16 @@ export function useStoaChainBalances(addresses: string[], selectorAddresses: str
 
     (async () => {
       try {
-        // Read A — one batched coin.get-balance read per chain.
-        const perChainResults = await Promise.all(
-          STOA_CHAINS.map(async (chainId: string) => {
-            const list = addrs.map((a) => `"${a}"`).join(" ");
-            const code =
-              `(map (lambda (a) (try { "account": a, "balance": 0.0, "exists": false } ` +
-              `{ "account": a, "balance": (coin.get-balance a), "exists": true })) [${list}])`;
-            const res = await codexClock.report("coin.get-balance", { chainId }, () =>
-              pactRead(code, { chainId, pactUrl: getPactUrl(chainId), tier: "T5" }),
-            );
-            return { chainId, rows: rowsOf(res) };
-          }),
+        // Read A — one batched coin.get-balance read per chain. allSettled, so a
+        // dead chain marks THAT chain unknown and the other nine still report.
+        const list = addrs.map((a) => `"${a}"`).join(" ");
+        const code =
+          `(map (lambda (a) (try { "account": a, "balance": 0.0, "exists": false } ` +
+          `{ "account": a, "balance": (coin.get-balance a), "exists": true })) [${list}])`;
+        const perChainResults = await readEveryChain(STOA_CHAINS, (chainId: string) =>
+          codexClock.report("coin.get-balance", { chainId }, () =>
+            pactRead(code, { chainId, pactUrl: getPactUrl(chainId), tier: "T5" }),
+          ),
         );
 
         // Read B — URC_0028 selector balances (best-effort).
@@ -116,7 +138,7 @@ export function useStoaChainBalances(addresses: string[], selectorAddresses: str
             const sel = await codexClock.report("URC_0028", undefined, () =>
               getStoaAccountSelectorDataLive(selAddrs),
             );
-            for (const d of sel) selector[d.account] = coerce(d.balance);
+            for (const d of sel) selector[d.account] = coerceDecimal(d.balance);
           } catch { /* selector is optional; ignore */ }
         }
 
@@ -124,24 +146,14 @@ export function useStoaChainBalances(addresses: string[], selectorAddresses: str
 
         const map: Record<string, StoaAccountBalances> = {};
         for (const addr of addrs) {
-          const perChain: Record<string, ChainBalance> = {};
-          let total = 0;
-          let chainsWithBalance = 0;
-          let anyExists = false;
-          for (const { chainId, rows } of perChainResults) {
-            const row = rows.find((x) => x.account === addr);
-            const exists = row?.exists === true;
-            const bal = exists ? coerce(row?.balance) : 0;
-            perChain[chainId] = { balance: bal, exists };
-            if (exists) anyExists = true;
-            total += bal;
-            if (exists && bal > 0) chainsWithBalance++;
-          }
+          // Built as the STRICT primitive value (state always present) and
+          // widened on assignment — the public `ChainBalance` only makes
+          // `state` optional for the unretrofitted Kadena column.
+          const perChain: Record<string, ChainReadValue> = {};
+          for (const { chainId, rows } of perChainResults) perChain[chainId] = chainReadValue(rows, addr);
           map[addr] = {
             perChain,
-            total,
-            chainsWithBalance,
-            isEmpty: !anyExists,
+            ...totalsOf(perChain),
             selectorBalance: addr in selector ? selector[addr] : undefined,
           };
         }

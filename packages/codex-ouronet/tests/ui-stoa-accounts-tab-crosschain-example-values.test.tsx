@@ -23,7 +23,12 @@ import { CodexProvider } from "@ancientpantheon/codex-ouronet/provider";
 import { MemoryCodexAdapter } from "@ancientpantheon/codex-ouronet/adapters";
 import { useCodex, useStoaChainSeeds } from "@ancientpantheon/codex-ouronet/hooks";
 import type { IStoaChainSeed } from "@ancientpantheon/codex-ouronet/types";
-import { setPactReader } from "@stoachain/stoa-core/reads";
+// One `exists: false` row per requested address — the faithful all-empty
+// answer for a batched `map`/`try` balance read, which is what the chain
+// really returns. A `{ data: [] }` stub is a FAILED read (the three-state
+// classifier calls it `unknown`), not an empty account: see the helper's own
+// doc comment and docs/work/unity-balance-column/design.md D2.
+import { setEmptyPactReader } from "./fixtures/pactReadStubs.js";
 
 const capturedValues: Record<string, Array<Record<string, string> | undefined>> = {};
 vi.mock("../src/zbom/cfm/PreZbomHint.js", () => ({
@@ -44,7 +49,7 @@ vi.mock("@stoachain/kadena-stoic-legacy/client", async (importOriginal) => {
 
 beforeEach(() => {
   Object.keys(capturedValues).forEach((k) => delete capturedValues[k]);
-  setPactReader(async () => ({ result: { data: [] } }) as never);
+  setEmptyPactReader();
   kadenaDirtyRead.mockReset().mockResolvedValue({ result: { status: "success", data: [] } });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] }));
 });

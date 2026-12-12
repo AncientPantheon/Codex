@@ -24,6 +24,14 @@ import {
 } from "../src/kadena/kadenaBalanceSource.js";
 import type { IStoaChainSeed, IPureKeypair } from "@ancientpantheon/codex-ouronet/types";
 import { setPactReader } from "@stoachain/stoa-core/reads";
+// The faithful all-empty answer for a batched `map`/`try` balance read: ONE
+// `exists: false` row per requested address, which is what a SUCCESSFUL read
+// of that code always returns. `{ data: [] }` is only producible by a failed
+// or short response, and the three-state classifier rightly calls that
+// `unknown` — so a stub that used it to mean "this account holds nothing" was
+// asserting against a response the chain cannot give (see the helper's own
+// doc comment, and docs/work/unity-balance-column/design.md D2).
+import { emptyBatchedRead, setEmptyPactReader } from "./fixtures/pactReadStubs.js";
 import { CodexUiRoot } from "@ancientpantheon/codex-ui/ui";
 
 // T2/T3 already exhaustively test each modal's own internals — this file only
@@ -90,7 +98,7 @@ vi.mock("@stoachain/kadena-stoic-legacy/client", async (importOriginal) => {
 // so `fetch` is stubbed too; `kadenaDirtyRead` stays mocked for the
 // still-selectable Pact path.
 beforeEach(() => {
-  setPactReader(async () => ({ result: { data: [] } }) as never);
+  setEmptyPactReader();
   kadenaDirtyRead.mockReset().mockResolvedValue({ result: { status: "success", data: [] } });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] }));
 });
@@ -200,7 +208,7 @@ describe("<StoaAccountsTab> — Stoa/UrStoa toggle + vault actions", () => {
       if (code.includes("UR_UR|Balance")) {
         return { result: { data: [{ account: ADDR, balance: 12.5, staked: 3.25, earnings: 0, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTab(oneSeed);
     fireEvent.click(screen.getByRole("button", { name: "UrStoa" }));
@@ -306,7 +314,7 @@ describe("<StoaAccountsTab> — Stoa/UrStoa toggle + vault actions", () => {
       if (code.includes("UR_UR|Balance")) {
         return { result: { data: [{ account: ADDR, balance: 0, staked: 62500, earnings: 0, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTab(oneSeed);
     fireEvent.click(screen.getByRole("button", { name: "UrStoa" }));
@@ -322,7 +330,7 @@ describe("<StoaAccountsTab> — Stoa/UrStoa toggle + vault actions", () => {
       if (code.includes("UR_UR|Balance")) {
         return { result: { data: [{ account: ADDR, balance: 0, staked: 0, earnings: 0, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTab(oneSeed);
     fireEvent.click(screen.getByRole("button", { name: "UrStoa" }));
@@ -341,7 +349,7 @@ describe("<StoaAccountsTab> — Stoa/UrStoa toggle + vault actions", () => {
       if (code.includes("UR_UR|Balance")) {
         return { result: { data: [{ account: ADDR, balance: 5, staked: 10, earnings: 3.25, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTab(oneSeed);
     fireEvent.click(screen.getByRole("button", { name: "UrStoa" }));
@@ -367,7 +375,7 @@ describe("<StoaAccountsTab> — Stoa/UrStoa toggle + vault actions", () => {
     let urReadCount = 0;
     setPactReader(async (code: string) => {
       if (code.includes("UR_UR|Balance")) urReadCount++;
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTab(oneSeed);
     fireEvent.click(screen.getByRole("button", { name: "UrStoa" }));
@@ -1028,7 +1036,7 @@ describe("<StoaAccountsTab> — mobile: the AddressRow 2×2 entry layout (design
       if (code.includes("coin.get-balance")) {
         return { result: { data: [{ account: ADDR, balance: 1.23456789, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTabMobile(oneSeed);
     const row = (await waitFor(() => {
@@ -1049,7 +1057,7 @@ describe("<StoaAccountsTab> — mobile: the AddressRow 2×2 entry layout (design
       if (code.includes("coin.get-balance")) {
         return { result: { data: [{ account: ADDR, balance: 1.23456789, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTabMobile(oneSeed);
     // total = 1.23456789 × 10 chains — full 12-decimal precision, exactly
@@ -1070,7 +1078,7 @@ describe("<StoaAccountsTab> — mobile: the AddressRow 2×2 entry layout (design
       if (code.includes("UR_UR|Balance")) {
         return { result: { data: [{ account: ADDR, balance: 4, staked: 0, earnings: 0, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     await renderTabMobile(oneSeed);
     fireEvent.click(screen.getByRole("button", { name: "UrStoa" }));
@@ -1164,7 +1172,7 @@ describe("<StoaAccountsTab> — mobile: select → shared action row → full-sc
           },
         } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTabMobile(oneSeed);
     const row = await getRow(container);
@@ -1317,7 +1325,7 @@ describe("<StoaAccountsTab> — mobile: fullScreenPortalTarget + Total Stoa Bala
         // show 50, not 5.
         return { result: { data: [{ account: ADDR, balance: 5, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTabMobileWithTarget(null);
     const row = (await waitFor(() => {
@@ -1400,7 +1408,7 @@ describe("<StoaAccountsTab> — mobile: round 4 polish (design.md §8, the 'furt
       if (code.includes("UR_UR|Balance")) {
         return { result: { data: [{ account: ADDR, balance: 4.123456789, staked: 62500.987654321, earnings: 0, exists: true }] } } as never;
       }
-      return { result: { data: [] } } as never;
+      return emptyBatchedRead(code) as never;
     });
     const { container } = await renderTabMobile(oneSeed);
     fireEvent.click(screen.getByRole("button", { name: "UrStoa" }));

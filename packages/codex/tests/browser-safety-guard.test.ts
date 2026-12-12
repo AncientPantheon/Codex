@@ -13,7 +13,7 @@
  * `// @vitest-environment node` — esbuild emit is node-only.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -138,12 +138,34 @@ describe("what the guard checks — the exports map, and nothing less", () => {
 });
 
 describe("the real published package", () => {
+  /**
+   * ONE guard run, shared by both specs below.
+   *
+   * `runBrowserSafetyGuard()` esbuild-bundles all SIX published entries at
+   * browser platform. Each spec used to call it independently, so the real
+   * bundling work happened TWICE on vitest's default 5s per-test budget — and
+   * under full-suite parallelism (this package now has three test files) both
+   * specs timed out at 5000ms while passing comfortably when the file ran
+   * alone. That is a release-blocking flake with no defect behind it: CI runs
+   * exactly the configuration that fails.
+   *
+   * Memoized here rather than given a bigger per-test timeout, because the
+   * second run was pure waste either way. The explicit hook timeout is a
+   * budget for real esbuild work on a slower runner, not a performance
+   * assertion — the previous release died on a test that measured a CI
+   * runner's throughput instead of the code's behaviour.
+   */
+  let guardRun: Awaited<ReturnType<typeof runBrowserSafetyGuard>>;
+  beforeAll(async () => {
+    guardRun = await runBrowserSafetyGuard();
+  }, 120_000);
+
   it("bundles every published entry for the browser with no unshimmable Node builtin (acceptance 8)", async () => {
     // Runs against the REAL `dist/`, because that is what a consumer resolves.
     // Requires a prior `npm run build` — both CI workflows build before tests
     // for exactly this reason. If dist/ is missing this fails with
     // `reason: "dist-missing"` rather than passing.
-    const result = await runBrowserSafetyGuard();
+    const result = guardRun;
     const report = formatGuardReport(result);
 
     expect(result.reason, report).toBeUndefined();
@@ -162,7 +184,7 @@ describe("the real published package", () => {
     // the break was observed. The specifier is checked as UNRESOLVED-or-walked
     // agnostic: if it ever returns, either it resolves (and its `node:stream`
     // imports become violations above) or it does not (and it is listed here).
-    const result = await runBrowserSafetyGuard();
+    const result = guardRun;
     const everyFinding = result.entries.flatMap(
       (e: { violations: Finding[]; unresolved: Finding[] }) => [
         ...e.violations,

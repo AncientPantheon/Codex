@@ -16,11 +16,17 @@ import { CodexProvider } from "@ancientpantheon/codex-ouronet/provider";
 import { MemoryCodexAdapter } from "@ancientpantheon/codex-ouronet/adapters";
 import { useCodex } from "@ancientpantheon/codex-ouronet/hooks";
 import { AddressBookTab } from "@ancientpantheon/codex-ouronet/ui";
-import { setPactReader } from "@stoachain/stoa-core/reads";
+// Answers a batched `map`/`try` balance read the way the chain really does —
+// one `exists: false` row per requested address, not `{ data: [] }`, which is
+// a FAILED read the three-state classifier rightly calls `unknown` (see the
+// helper's own doc comment and docs/work/unity-balance-column/design.md D2).
+// This file's own StoicTag resolution is NOT one of those batched reads, so it
+// keeps answering with no rows exactly as before.
+import { setEmptyPactReader } from "./fixtures/pactReadStubs.js";
 
 // Stub the read seam so the StoicTags on-chain resolution never hits the network.
 beforeEach(() => {
-  setPactReader(async () => ({ result: { data: [] } }) as never);
+  setEmptyPactReader();
 });
 
 // Surfaces the provider's async hydration so a test can wait for it before
