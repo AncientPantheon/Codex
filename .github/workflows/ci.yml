@@ -18,7 +18,11 @@ jobs:
   validate:
     name: Typecheck + Build + Test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 40, raised from 15. This job was cancelled on the same push as the
+    # v1.10.0 publish attempt and for the same reason: the suite outgrew the
+    # budget. Kept below publish.yml's 45 because this job does not publish, so
+    # a genuine hang here should surface sooner.
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

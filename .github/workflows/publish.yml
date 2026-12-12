@@ -91,7 +91,20 @@ jobs:
   publish:
     name: Smart per-package publish
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 45, raised from 20 on the v1.10.0 attempt, which was CANCELLED at exactly
+    # 20m00s — in the same second the last workspace reported `17 passed`. Every
+    # test had passed; the JOB was killed, so every publish step was skipped and
+    # the version silently did not ship. A budget that expires mid-success is
+    # indistinguishable from a failure in the run summary, which is the worst
+    # way for a release to not happen.
+    #
+    # Note CI does MORE test work than a local `npm test`: the chain is
+    # &&-gated and stops locally at codex-ouronet's pact-signatures drift
+    # guard, which SKIPS on a runner (no sibling OuroborosNetwork tree), so the
+    # runner alone reaches all six workspaces — now ~3,000+ specs including
+    # real PBKDF2 and real esbuild. Headroom, not a tight fit: the next feature
+    # must not re-discover this by losing a release to it.
+    timeout-minutes: 45
 
     # The default GITHUB_TOKEN has read-only `contents` scope. Creating a
     # Release via `gh release create` requires `contents: write`.
