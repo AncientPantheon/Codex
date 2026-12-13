@@ -2,6 +2,52 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.11.0 — 2026-12-13
+
+**MINOR — a newly created codex could inherit the previous one.** Reported from
+the field: a brand-new codex came up holding two pure keypairs from the user's
+previous codex (verified byte-identical across 28 of their historical exports)
+and with the "Preview Observational CodexID" toggle already ticked. Nothing was
+lost and no key was used, but a codex believed to be fresh was carrying real
+key material, and the toggle's actual default is `false` — so `true` was always
+inherited state.
+
+Three structural gaps, each of which independently allowed it:
+
+1. **`kickstartCodex` did not produce a clean codex.** Its `set()` and persist
+   block wrote only `kadenaSeeds`, `pureKeypairs`, `ouroAccounts`,
+   `codexIdentity` and the schema stamp. TWELVE persisted slices were never
+   written and never cleared, so `init()` reloaded them verbatim from the
+   previous codex: `uiSettings` (hence the toggle), `uiSettings_enc`,
+   `addressBook`, `stoa-watch-list`, `consumerSettings`, `foreignKeys`,
+   `arweaveSeeds`, `masterKeyLocks`, `codexMasterSeed`, `migrationProgress`,
+   `codex_shape_version`, `codex_last_downloaded`. The v0.2 legacy path was
+   worse — it never touched `pureKeypairs` at all. Both paths now reset every
+   codex-content slice in the SAME atomic `set()` that installs the new codex,
+   and wipe-then-write on disk.
+2. **The empty-codex pre-flight considered only four existence markers** — a
+   seed, an account, an identity, or a keypair flagged `isCodexGuard`. A plain,
+   unflagged pure keypair passed every check, which is exactly the shape that
+   leaked. The four markers still REFUSE; everything else is now reset, on the
+   stated grounds that without any of the four no codex was ever created at
+   that storage location and the rest are orphans.
+3. **`clearAll()` had no production caller, in any repo.** There was no
+   supported way for a consumer to start fresh. New `resetCodex()` clears every
+   in-memory slice AND the adapter, exposed on `useCodexLifecycle()`. It also
+   resets the write guard's grandfathered-secret list — a stale one would admit
+   a secret sealed under the OLD password into the NEXT codex unverified.
+
+Supported sequence is `await resetCodex()` then `await kickstart(args)`; the
+session (password cache, lock state) deliberately survives, so the captured
+password still seals the new codex.
+
+Also fixed: `Codex_Shape_Version` was stamped IN MEMORY ONLY at kickstart, so a
+reload re-read the PREVIOUS codex's shape stamp.
+
+A compile-time completeness check now classifies every field of the store as
+codex-content or session; a new field that is neither fails the build at the
+inventory rather than being silently inherited by the next codex.
+
 ## 1.10.1 — 2026-12-12
 
 **PATCH — Unity's glyph was wrong in 1.10.0.** It shipped `Ụ` U+1EE4, the mark

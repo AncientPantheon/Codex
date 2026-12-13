@@ -403,6 +403,28 @@ export class LocalStorageCodexAdapter implements CodexAdapter {
 
   // ----- destructive -----
 
+  /**
+   * Remove every codex key this adapter owns — the full 19-key inventory
+   * documented at the top of this class, including the two that no snapshot
+   * write can reach (`uiSettings_enc`, whose sidecar `saveAll` never touches,
+   * and `codex_last_downloaded`) and `codexMasterSeed`, whose shard `saveAll`
+   * deliberately leaves alone when the field is absent.
+   *
+   * Reached in production through `actions.resetCodex()` (and, as the
+   * wipe-then-write first step, through `kickstartCodex`). Until 2026-12-13
+   * this method had NO production caller in any repo, which is how a consumer
+   * ended up with no supported way to start fresh.
+   *
+   * WHAT THIS DOES **NOT** CLEAR: redux-persist's `persist:root`. That key is
+   * the CONSUMER's own store, not the codex's — this adapter never writes it
+   * and reads it in exactly one place
+   * (`loadAddressBookWithLegacyFallback`, a one-way fallback for address-book
+   * entries written before the canonical `addressBook` key existed). So a
+   * consumer that mirrors codex data into its own persisted slices must clear
+   * those itself after calling this; otherwise its own rehydration can put
+   * the data straight back, which is precisely how the 2026-12-13 incident's
+   * stale slices reached a brand-new codex.
+   */
   public async clearAll(): Promise<void> {
     this.assertBrowser("clearAll");
     try {

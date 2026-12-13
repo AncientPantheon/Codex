@@ -478,6 +478,37 @@ export interface CodexStoreActions {
   // ----- lifecycle -----
   init(adapter: CodexAdapter, deviceVariant?: DeviceVariant): Promise<void>;
   reset(): void;
+  /**
+   * DESTRUCTIVE — wipe this codex and leave the store ready to hold a new
+   * one. Empties every codex-content slice in memory to its default AND calls
+   * `adapter.clearAll()`, which removes all 19 persisted keys (including the
+   * `uiSettings_enc` sidecar and `codex_last_downloaded`, which no other
+   * action can reach).
+   *
+   * Why it exists: before it, `clearAll()` had NO production caller in any
+   * repo — it was invoked from tests only — so a consumer had no supported
+   * way to start fresh on a device that already held a codex. A consumer that
+   * then built a "new" codex by hand inherited the previous one's keys and UI
+   * settings (incident 2026-12-13). Call this BEFORE `kickstartCodex` on any
+   * device that may already hold a codex.
+   *
+   * Does NOT touch the session: the password cache and `locked` survive, so
+   * the `resetCodex() -> authenticate()? -> kickstartCodex()` sequence keeps
+   * the captured password that seals the new codex's secrets. Call `lock()`
+   * too if the session should go as well.
+   *
+   * Does NOT clear redux-persist's `persist:root`. That key belongs to the
+   * CONSUMER's own store, not to the codex — this package never reads or
+   * writes it (the LocalStorage adapter only ever READS
+   * `persist:root.wallet.addressBook`, as a one-way legacy fallback for
+   * address-book entries written before the canonical `addressBook` key
+   * existed). A consumer whose own persisted state mirrors codex data must
+   * clear that itself; this action cannot know its shape.
+   *
+   * Resolves without error (and still empties memory) when no adapter is
+   * wired — there is nothing persisted to clear in that case.
+   */
+  resetCodex(): Promise<void>;
 
   // ----- auth -----
   authenticate(password: string, ttlMinutes?: number): void;
@@ -1197,6 +1228,109 @@ const initialState: Omit<CodexStoreState, "actions"> = {
   deviceVariant: "dev",
 };
 
+/**
+ * The CODEX-CONTENT slices — everything that belongs to the codex ITSELF, as
+ * opposed to the session/runtime fields that happen to live in the same store
+ * (`adapter`, `deviceVariant`, `ready`, `initError`, `locked`,
+ * `passwordCache`, the two pending-prompt slots, `lastUpdatedDevice`).
+ *
+ * Named ONCE, here, because two separate things must agree on the inventory
+ * and a drift between them is a data-inheritance bug:
+ *   - {@link freshCodexSlices} — what a CREATED codex starts from. Every slice
+ *     a kickstart does not itself write must be reset, or `init()` reloads it
+ *     verbatim from whatever codex was on the device before (the 2026-12-13
+ *     incident: a brand-new codex came up holding the previous codex's
+ *     `BunnyRabit`/`WetWeasel` pure keypairs and its
+ *     `uiSettings.observationalCodexId` toggle).
+ *   - `actions.resetCodex()` — what a wipe empties.
+ *
+ * `uiSettings_enc` (the encrypted sidecar) and `codex_last_downloaded` are
+ * NOT here because neither has a state slice at all — they exist only in the
+ * adapter's key inventory, and only `adapter.clearAll()` can remove them.
+ * Both call sites below therefore go through `clearAll()` as well.
+ */
+const CODEX_CONTENT_SLICE_KEYS = [
+  "kadenaSeeds",
+  "arweaveSeeds",
+  "pureKeypairs",
+  "ouroAccounts",
+  "addressBook",
+  "watchList",
+  "uiSettings",
+  "consumerSettings",
+  "foreignKeys",
+  "codexIdentity",
+  "masterKeyLocks",
+  "codexMasterSeed",
+  "migrationProgress",
+  "primeAlignment",
+  "schemaVersion",
+  "Codex_Shape_Version",
+  "activeStoaChainWalletId",
+  "activeOuroAccountId",
+  "lastUpdatedAt",
+  "dirty",
+] as const;
+
+type CodexContentSlices = Pick<
+  CodexStoreState,
+  (typeof CODEX_CONTENT_SLICE_KEYS)[number]
+>;
+
+/** The other half of the store: SESSION/runtime fields, which a codex wipe
+ *  must deliberately leave alone. Enumerated so the completeness check below
+ *  has something to subtract. */
+type CodexSessionFieldKey =
+  | "actions"
+  | "adapter"
+  | "deviceVariant"
+  | "ready"
+  | "initError"
+  | "locked"
+  | "passwordCache"
+  | "pendingPasswordRequest"
+  | "pendingLogoutRequest"
+  // Set by `adapter.touch()` on every persist and sourced from the runtime
+  // `deviceVariant`, never from the codex — a wipe has no business resetting
+  // which device variant is running.
+  | "lastUpdatedDevice";
+
+/**
+ * COMPILE-TIME completeness check: every field on `CodexStoreState` is either
+ * codex content (reset on create/wipe) or an explicitly-classified session
+ * field. Adding a slice without classifying it resolves this to `never` and
+ * fails the build HERE, at the inventory, rather than shipping a slice that a
+ * created codex silently inherits from the previous one — which is the exact
+ * shape of the 2026-12-13 incident, twelve times over.
+ */
+type UnclassifiedCodexStoreField = Exclude<
+  keyof CodexStoreState,
+  (typeof CODEX_CONTENT_SLICE_KEYS)[number] | CodexSessionFieldKey
+>;
+const _CODEX_SLICE_INVENTORY_IS_COMPLETE: UnclassifiedCodexStoreField extends never
+  ? true
+  : never = true;
+void _CODEX_SLICE_INVENTORY_IS_COMPLETE;
+
+/**
+ * Every codex-content slice at its EMPTY/DEFAULT resting value — the state a
+ * codex that has just come into existence starts from.
+ *
+ * Derived from {@link initialState} rather than restating the defaults, so
+ * "the default value of slice X" has exactly one definition and a new slice
+ * cannot acquire a second, divergent one here. Deep-cloned because
+ * `initialState`'s own arrays/objects are shared module-level values: handing
+ * them straight to `set()` would let a later `addressBook.push` mutate the
+ * defaults for every store in the process.
+ */
+function freshCodexSlices(): CodexContentSlices {
+  const fresh: Record<string, unknown> = {};
+  for (const key of CODEX_CONTENT_SLICE_KEYS) {
+    fresh[key] = structuredClone(initialState[key]);
+  }
+  return fresh as CodexContentSlices;
+}
+
 /** Factory function for the Zustand store. Exported as a factory rather
  *  than a singleton instance so each `<CodexProvider>` mount creates its
  *  own store. Two providers in the same React tree are nonsensical (one
@@ -1456,6 +1590,35 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
       const ck = actions.getPassword();
 
       // 3. Empty-codex pre-flight (extended beyond v0.2's kadenaSeeds check).
+      //
+      // WHAT THIS CHECKS, AND WHY IT IS DELIBERATELY NOT "IS THE CODEX
+      // COMPLETELY EMPTY" (decided 2026-12-13, incident write-up):
+      //
+      // These four — a StoaChain seed, an Ouronet account, an
+      // `ICodexIdentity`, a pure keypair flagged `isCodexGuard` — are the
+      // EXISTENCE MARKERS of a codex. Nothing else can produce one; a codex
+      // that has any of them was created, and creating a second one over it
+      // would destroy keys that control funds. So they refuse.
+      //
+      // Every OTHER slice (`pureKeypairs` without the guard flag,
+      // `addressBook`, `watchList`, `uiSettings`, `consumerSettings`,
+      // `foreignKeys`, `arweaveSeeds`, `masterKeyLocks`, `codexMasterSeed`,
+      // `migrationProgress`, `Codex_Shape_Version`) is RESET by step 11
+      // rather than refused on. Chosen option (b) of the incident's two:
+      // without a seed, an account, an identity or a guard, no codex was ever
+      // created at this storage location — those slices are ORPHANS of a
+      // codex whose own identity is already gone, and the user is in front of
+      // a "create your codex" screen. Refusing instead would hand every such
+      // user an error they have no supported way to clear (that is Gap 3, and
+      // `actions.resetCodex()` now exists for exactly this).
+      //
+      // This is NOT a new loss for the keypair slice: the v3 path has ALWAYS
+      // overwritten `pureKeypairs` wholesale (`pureKeypairs: [codexGuard, …]`
+      // in step 11), so plain keypairs were already destroyed here — the only
+      // thing that changes is that they no longer come BACK on the next
+      // `init()`. A consumer that must preserve pre-existing material has to
+      // export it before calling kickstart; a consumer that wants an explicit
+      // wipe calls `resetCodex()`.
       if (get().kadenaSeeds.length > 0 || get().ouroAccounts.length > 0) {
         throw new CodexKickstartError("already-kickstarted");
       }
@@ -1753,6 +1916,14 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
       const nextOuroAccounts: IOuroAccount[] = [codexPrime];
 
       set({
+        // EVERY codex-content slice to its empty/default value FIRST, with the
+        // new codex's own entities overriding below. Without this the twelve
+        // slices kickstart does not itself write stayed at whatever the
+        // PREVIOUS codex on this device had put there, and `init()` reloaded
+        // them verbatim — see `CODEX_CONTENT_SLICE_KEYS` for the incident. The
+        // spread is INSIDE the single atomic `set` (F-001): the reset and the
+        // install are one commit, never two observable states.
+        ...freshCodexSlices(),
         codexIdentity,
         pureKeypairs: nextPureKeypairs,
         kadenaSeeds: nextStoaChainSeeds,
@@ -1784,13 +1955,39 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
 
       // 12. Best-effort persistence — saveCodexIdentity LAST (F-001 ordering).
       await persistAndTouch(async (a) => {
+        // (a) WIPE FIRST. `clearAll()` is the only thing that can remove the
+        //     two persisted keys with no state slice and no per-slice writer:
+        //     the `uiSettings_enc` sidecar (which, left behind, hands the new
+        //     codex the previous one's settings the moment the consumer loads
+        //     it under the same password — the observationalCodexId symptom)
+        //     and `codex_last_downloaded`. It also clears `codexMasterSeed`,
+        //     which `saveAll` CANNOT: that shard is written only when the
+        //     field is present, by design, so a snapshot carrying
+        //     `undefined` leaves the previous codex's row on disk.
+        //     Safe to wipe unconditionally: the pre-flight above has already
+        //     established there is no codex here (see its own comment).
+        await a.clearAll();
+        // (b) The complete fresh snapshot — every slice either this codex's
+        //     own data or its reset default, so nothing survives by having
+        //     been merely absent from the write. `codexIdentity` is held back
+        //     to `undefined` deliberately: F-001's fail-recoverable ordering
+        //     requires that a mid-flight write failure leave disk WITHOUT an
+        //     identity, so the user can retry kickstart cleanly. Step (d)
+        //     installs it last.
+        await a.saveAll({ ...buildFullSnapshot(get()), codexIdentity: undefined });
+        // (c) The entity slices again, through their per-slice writers, in
+        //     the documented fail-recoverable order (F-001/F-009).
         await a.saveStoaChainSeeds(nextStoaChainSeeds);
         await a.savePureKeypairs(nextPureKeypairs);
         await a.saveOuroAccounts(nextOuroAccounts);
+        // (d) LAST — see (b).
         await a.saveCodexIdentity(codexIdentity);
         // Persist the schemaVersion stamp too -- see the `set({...})` comment
         // above. Without this, a reload would re-load the adapter's own
         // still-0 on-disk value and silently regress the in-memory fix.
+        // (`Codex_Shape_Version` had the identical bug and rode the same
+        // in-memory-only path until 2026-12-13; it persists via the
+        // whole-snapshot write in (b), which carries it off live state.)
         await a.setSchemaVersion(CURRENT_SCHEMA_VERSION);
       });
 
@@ -1847,12 +2044,36 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
       const nextSeeds = [seed];
       const nextOuros = [primeOuro];
       set({
+        // Same complete-reset rule as the v0.3 path — and this path needed it
+        // MORE: its `set` wrote only two slices and never touched
+        // `pureKeypairs` at all, so a legacy kickstart left the previous
+        // codex's pure keypairs live in memory AND on disk. `pureKeypairs: []`
+        // is the correct reset here rather than an omission: a v0.2 codex has
+        // no pure keypairs by construction (F-004 pure-passthrough installs
+        // the seed and the ouro account, nothing else).
+        //
+        // `Codex_Shape_Version` resets to `undefined` — "unstamped" — which is
+        // the only truthful value for a deliberately LEGACY-shaped codex: the
+        // structural migration genuinely still has work to do here. Inheriting
+        // the previous codex's stamp would mark this codex's unmigrated data
+        // as migrated and make the structural upgrade skip exactly the codex
+        // that needs it (the same reasoning the LocalStorage adapter's
+        // `codex_shape_version` shard already documents).
+        ...freshCodexSlices(),
         kadenaSeeds: nextSeeds,
         ouroAccounts: nextOuros,
         activeStoaChainWalletId: seed.id,
         activeOuroAccountId: primeOuro.id,
       });
       await persistAndTouch(async (a) => {
+        // Wipe-then-write, for the reasons spelled out in `_kickstartV3`'s
+        // persist block: `clearAll()` is the only reach the store has on the
+        // `uiSettings_enc` sidecar, `codex_last_downloaded`, and the
+        // `codexMasterSeed` shard (which `saveAll` leaves alone when the
+        // field is absent). No `codexIdentity` hold-back here — this path
+        // never writes one (F-004), so there is nothing to order around.
+        await a.clearAll();
+        await a.saveAll(buildFullSnapshot(get()));
         await a.saveStoaChainSeeds(nextSeeds);
         await a.saveOuroAccounts(nextOuros);
       });
@@ -2098,6 +2319,25 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
 
       reset() {
         set({ ...initialState });
+      },
+
+      async resetCodex() {
+        const adapter = get().adapter;
+        // Storage FIRST, memory second. The reverse order would, on a
+        // `clearAll` failure, leave an empty UI over a full disk — and the
+        // very next whole-snapshot write (`buildForeignKeySnapshot` ->
+        // `saveAll`) would then persist the emptiness as fact. This way a
+        // failed clear throws with state and disk still agreeing.
+        if (adapter) await adapter.clearAll();
+        set({ ...freshCodexSlices() });
+        // The write guard's grandfather list described the codex that just
+        // ceased to exist; keeping it would let a secret sealed under the OLD
+        // password be written into the NEXT codex unverified.
+        acceptedSecrets = new Set<string>();
+        // Nothing has committed for the new (empty) codex yet, so there is no
+        // state to roll a refused write back to — same resting value as a
+        // store that has never persisted.
+        lastCommitted = null;
       },
 
       // ----- auth -----

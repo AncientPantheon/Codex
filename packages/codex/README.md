@@ -58,9 +58,11 @@ The four internal member packages (`codex-core`, `codex-ui`, `codex-ouronet`, `c
 
 ## Status
 
-Version `1.10.1` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
+Version `1.11.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
 
 ## Version history
+
+**v1.11.0** — A newly created codex could inherit the previous one. Reported from the field: a brand-new codex came up holding two pure keypairs from the user's previous codex — byte-identical public keys across 28 of their historical exports — and with "Preview Observational CodexID" already ticked, a toggle whose real default is `false`, so `true` was always inherited state. Three structural gaps, each sufficient on its own. (1) `kickstartCodex` never produced a clean codex: it wrote `kadenaSeeds`, `pureKeypairs`, `ouroAccounts`, `codexIdentity` and the schema stamp, leaving TWELVE persisted slices untouched for `init()` to reload verbatim from the previous codex — `uiSettings`, `uiSettings_enc`, `addressBook`, `stoa-watch-list`, `consumerSettings`, `foreignKeys`, `arweaveSeeds`, `masterKeyLocks`, `codexMasterSeed`, `migrationProgress`, `codex_shape_version`, `codex_last_downloaded`; the v0.2 legacy path never touched `pureKeypairs` at all. Both paths now reset every codex-content slice in the same atomic `set()` that installs the new codex, and wipe-then-write on disk. (2) The empty-codex pre-flight checked four existence markers only — seed, account, identity, or a keypair flagged `isCodexGuard` — so a plain unflagged keypair passed every check, which is exactly the shape that leaked; the four still refuse, the rest are now reset as orphans. (3) `clearAll()` had NO production caller in any repo, so there was no supported way to start fresh: new `resetCodex()` clears every slice and the adapter, on `useCodexLifecycle()`, and also resets the write guard's grandfathered-secret list, which stale would admit a secret sealed under the OLD password into the NEXT codex unverified. Supported sequence is `resetCodex()` then `kickstart()`; the session survives so the captured password still seals the new codex. Also fixed: `Codex_Shape_Version` was stamped in memory only, so a reload re-read the previous codex's stamp. A compile-time completeness check now fails the build if a new store field is classified as neither codex-content nor session.
 
 **v1.10.1** — Unity's glyph was wrong in 1.10.0. It shipped `Ụ` U+1EE4 — the mark the Stoa Explorer prints — but the owner's ruling, made the same day and after 1.10.0 was cut, is that Unity's mark must be a character that **exists in `DALOS|CHARSET`**: that 256-glyph set is what every on-chain Ouronet name is built from, so a mark outside it can never be written on chain beside the asset it marks. U+1EE4 is not in it. Unity is now `Ů` **U+016E**, index 119, verified against this package's own byte-for-byte port of DALOS_Crypto's `CharacterMatrix.go`. Three glyphs were wrong before this one and a codepoint assertion would have passed for every one of them, so the test now asserts MEMBERSHIP AND INDEX against the charset instead of a number typed into a test. `❖` and `✦` are deliberately absent from the DALOS set and pinned that way — they are typographic unit marks, never part of a DALOS name, so only Unity's glyph had to be DALOS-valid. Unity's colour is unchanged and remains a recorded decision, not a brand constant.
 
@@ -234,8 +236,8 @@ release).
 | Member package | Version |
 | --- | --- |
 | `@ancientpantheon/codex-core` | `0.7.0` |
-| `@ancientpantheon/codex-ui` | `0.12.0` |
-| `@ancientpantheon/codex-ouronet` | `1.3.1` |
+| `@ancientpantheon/codex-ui` | `0.13.0` |
+| `@ancientpantheon/codex-ouronet` | `1.4.0` |
 | `@ancientpantheon/codex-arweave` | `0.9.3` |
 | `@ancientpantheon/arweave-core` | `0.5.0` |
 <!-- END member-versions -->

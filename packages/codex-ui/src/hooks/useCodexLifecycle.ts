@@ -24,6 +24,13 @@
  *   const { recover } = useCodexLifecycle();
  *   await recover(args); // idempotent if codex already has the same prime
  *
+ * On a device that may ALREADY hold a codex, clear it first — creation
+ * refuses on an existing codex's existence markers and resets the rest:
+ *
+ *   const { resetCodex, kickstart } = useCodexLifecycle();
+ *   await resetCodex();      // wipes state + every persisted codex key
+ *   await kickstart(args);   // the new codex starts from nothing
+ *
  * See docs/v0.2.0-design.md §5.2 and §5.3 for the full contract.
  */
 
@@ -51,6 +58,23 @@ export interface CodexLifecycleView {
    *  on a non-empty codex (idempotent), but refuses if the existing
    *  prime has a different id. v0.2-only in v0.3.0 (PAT-002). */
   recover: (args: KickstartArgs) => Promise<KickstartResult>;
+  /** DESTRUCTIVE — wipe this device's codex and leave the store ready to
+   *  hold a new one: every in-memory slice back to its default AND
+   *  `adapter.clearAll()` (all 19 persisted keys, including the
+   *  `uiSettings_enc` sidecar nothing else can reach).
+   *
+   *  This is THE supported "start fresh" entry point, and the reason it
+   *  exists: until it shipped, `clearAll()` had no production caller in any
+   *  repo, so a consumer creating a codex on a device that already held one
+   *  inherited its pure keypairs and UI settings (incident 2026-12-13).
+   *
+   *  Leaves the SESSION alone (password cache + lock state survive, so the
+   *  captured password still seals the new codex's secrets — call
+   *  `useCodexAuth().lock()` too if the session should go), and does NOT
+   *  clear redux-persist's `persist:root`: that key is the CONSUMER's own
+   *  store, never the codex's. A consumer whose persisted state mirrors
+   *  codex data must clear that itself. */
+  resetCodex: () => Promise<void>;
 }
 
 export function useCodexLifecycle(): CodexLifecycleView {
@@ -59,5 +83,6 @@ export function useCodexLifecycle(): CodexLifecycleView {
   return {
     kickstart: actions.kickstartCodex,
     recover: actions.recoverCodexFromMnemonic,
+    resetCodex: actions.resetCodex,
   };
 }

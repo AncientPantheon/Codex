@@ -175,8 +175,13 @@ export interface CodexAdapter {
 
   // ----- destructive -----
 
-  /** Wipe ALL codex data from the backing store. Used by "reset codex"
-   *  flows + by tests for cleanup between cases. */
+  /** Wipe ALL codex data from the backing store — including any key a
+   *  `saveAll` cannot reach (the `uiSettings_enc` sidecar; shards an absent
+   *  snapshot field deliberately leaves alone). The production caller is
+   *  `actions.resetCodex()`, which an app must run before creating a codex on
+   *  a device that may already hold one; tests also use it for cleanup
+   *  between cases. Clears only keys THIS adapter owns — never a consumer's
+   *  own persisted store (e.g. redux-persist's `persist:root`). */
   clearAll(): Promise<void>;
 }
 
