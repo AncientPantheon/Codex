@@ -10,6 +10,9 @@ import { encryptStringV2, smartDecrypt, WrongPasswordError } from "@stoachain/st
 import {
   rekeyCodex,
   collectCodexPasswordSecrets,
+  describeSecretConsequence,
+  dropOptionalSecretField,
+  iterateCodexSecretRefs,
   CODEX_IDENTITY_SECRET_FIELDS,
 } from "@ancientpantheon/codex-ouronet/rekey";
 import type { CodexSnapshot } from "@ancientpantheon/codex-ouronet/types";
@@ -114,4 +117,187 @@ describe("rekeyCodex", () => {
     expect(CODEX_IDENTITY_SECRET_FIELDS.length).toBeGreaterThanOrEqual(9);
     expect(new Set(CODEX_IDENTITY_SECRET_FIELDS).size).toBe(CODEX_IDENTITY_SECRET_FIELDS.length);
   });
+});
+
+/**
+ * D1 — THE NEW PASSWORD IS TRIED BEFORE ANYTHING IS REPORTED AS SKIPPED.
+ *
+ * The real report (2026-12-14): a password change from `J@n@08071983.` to
+ * `J@n@08071983` reported `arweaveSeeds.wordsSecret` skipped. The two
+ * passwords differ by ONE trailing character — and the 2026-12-06 incident
+ * sealed exactly that field under exactly that one-character typo. So the
+ * password the field was sealed under was, in all probability, the password
+ * being changed TO, and nothing tried it.
+ *
+ * Trying it is free: no prompt, no user decision, two derivations on a field
+ * that was about to be declared damaged.
+ */
+describe("rekeyCodex — a field already sealed under the NEW password", () => {
+  it("repairs it instead of skipping it, and it opens under the new password", async () => {
+    const snap = await makeSnapshot(OLD);
+    // Exactly the incident's damage: the migration CREATED this one field
+    // under the password that is now being changed TO.
+    const typed = "scaffold tincture ladder quartz";
+    snap.arweaveSeeds![0].wordsSecret = await encryptStringV2(typed, NEW);
+
+    const { snapshot: out, skipped, repaired } = await rekeyCodex(snap, OLD, NEW);
+
+    expect(skipped).toEqual([]);
+    expect(repaired).toEqual([
+      { slice: "arweaveSeeds", id: "as1", field: "wordsSecret", how: "new-password" },
+    ]);
+    // The whole point: the codex ends up on ONE key.
+    expect(await smartDecrypt(out.arweaveSeeds![0].wordsSecret!, NEW)).toBe(typed);
+  }, T.timeout);
+
+  it("does not disturb the fields that re-keyed normally", async () => {
+    // Guards the obvious over-reach: an auto-try that re-seals (or re-labels)
+    // healthy fields would turn a 1-field repair into a 105-field rewrite.
+    const snap = await makeSnapshot(OLD);
+    snap.arweaveSeeds![0].wordsSecret = await encryptStringV2("words", NEW);
+
+    const { snapshot: out, repaired } = await rekeyCodex(snap, OLD, NEW);
+
+    expect(repaired).toHaveLength(1);
+    expect(await smartDecrypt(out.arweaveSeeds![0].secret, NEW)).toBe("plain:as1-bits");
+    expect(await smartDecrypt(out.kadenaSeeds[0].secret, NEW)).toBe("plain:ks1");
+    expect(await smartDecrypt(out.pureKeypairs[0].encryptedPrivateKey, NEW)).toBe("plain:pk1");
+  }, T.timeout);
+
+  it("still SKIPS a field sealed under a third password — the auto-try swallows nothing", async () => {
+    // The auto-try must narrow the skip list, never hide it: a field on a
+    // genuinely unknown key still has to reach the user, because that is the
+    // only case where a candidate password or a drop is needed.
+    const snap = await makeSnapshot(OLD);
+    const foreign = await encryptStringV2("words", "a-third-password-entirely");
+    snap.arweaveSeeds![0].wordsSecret = foreign;
+
+    const { snapshot: out, skipped, repaired } = await rekeyCodex(snap, OLD, NEW);
+
+    expect(repaired).toEqual([]);
+    expect(skipped).toEqual([
+      { slice: "arweaveSeeds", id: "as1", field: "wordsSecret", reason: expect.any(String) },
+    ]);
+    // Skip-not-drop still holds — the ciphertext is kept verbatim.
+    expect(out.arweaveSeeds![0].wordsSecret).toBe(foreign);
+  }, T.timeout);
+
+  it("reports `repaired: []` on a clean rotation (the field exists for every caller)", async () => {
+    const snap = await makeSnapshot(OLD);
+    const { repaired } = await rekeyCodex(snap, OLD, NEW);
+    expect(repaired).toEqual([]);
+  }, T.timeout);
+});
+
+/**
+ * D4 — WHAT A FIELD LEFT ON THE OLD PASSWORD ACTUALLY COSTS.
+ *
+ * The shipped message told the owner that "any operation that needs them
+ * (e.g. signing) will fail" and to contact support. For
+ * `arweaveSeeds[].wordsSecret` the first claim is FALSE and the second is a
+ * dead end. Verified by reading every consumer: the field is read by the
+ * backup re-encryption inventory (`codex-core/src/codex/backupReencryption.ts`)
+ * and by the "View Seed" words tab. No signing path touches it — every
+ * Arweave RSA-4096 key derives from `secret`, the bitstring.
+ *
+ * So the consequence is per FIELD, and these cases pin the two classes apart.
+ */
+describe("describeSecretConsequence", () => {
+  it("says a seed's wordsSecret does NOT affect signing, and may be dropped", () => {
+    for (const slice of ["arweaveSeeds", "kadenaSeeds"]) {
+      const c = describeSecretConsequence({ slice, field: "wordsSecret" });
+      expect(c.materiality).toBe("display-record");
+      expect(c.affectsSigning).toBe(false);
+      expect(c.droppable).toBe(true);
+    }
+  });
+
+  it("says key material DOES affect signing, and must never be dropped", () => {
+    for (const where of [
+      { slice: "arweaveSeeds", field: "secret" },
+      { slice: "kadenaSeeds", field: "secret" },
+      { slice: "ouroAccounts", field: "secret" },
+      { slice: "ouroAccounts", field: "backup" },
+      { slice: "pureKeypairs", field: "encryptedPrivateKey" },
+      { slice: "foreignKeys", field: "encryptedKeyfile" },
+      { slice: "codexIdentity", field: "encryptedStandardPrivateKey" },
+    ]) {
+      const c = describeSecretConsequence(where);
+      expect(c.materiality).toBe("key-material");
+      expect(c.affectsSigning).toBe(true);
+      expect(c.droppable).toBe(false);
+    }
+  });
+
+  it("refuses to guess an unrecognised field (and never calls it droppable)", () => {
+    // An honest "unknown" is the whole point of this classifier: the defect
+    // being fixed is a confident claim that happened to be false.
+    const c = describeSecretConsequence({ slice: "somethingNew", field: "encryptedThing" });
+    expect(c.materiality).toBe("unknown");
+    expect(c.affectsSigning).toBe("unknown");
+    expect(c.droppable).toBe(false);
+  });
+
+  it("classifies EVERY field the secret inventory yields (drift guard)", async () => {
+    // Lockstep with `iterateCodexSecretRefs`, exactly like the identity
+    // inventory guard above: a new secret slice that nobody classified would
+    // otherwise reach a user as "unknown consequence" in the one message
+    // whose entire purpose is to state the consequence.
+    const snap = await makeSnapshot(OLD);
+    snap.arweaveSeeds![0].wordsSecret = await encryptStringV2("w", OLD);
+    snap.kadenaSeeds[0].wordsSecret = await encryptStringV2("w", OLD);
+    for (const field of CODEX_IDENTITY_SECRET_FIELDS) {
+      (snap.codexIdentity as unknown as Record<string, string>)[field] = "ENC(v2:x)";
+    }
+    const unclassified = [...iterateCodexSecretRefs(snap)]
+      .filter((ref) => describeSecretConsequence(ref).materiality === "unknown")
+      .map((ref) => `${ref.slice}.${ref.field}`);
+    expect(unclassified).toEqual([]);
+  }, T.timeout);
+});
+
+/**
+ * D3 — DROPPING AN UNRECOVERABLE OPTIONAL FIELD.
+ *
+ * `arweaveSeeds[].wordsSecret` cannot be regenerated: words → bitstring is a
+ * one-way hash and the words were "thrown away the instant the bitstring was
+ * derived" (the field's own doc). Pretending to remake it would be a lie
+ * dressed as a feature. What IS true is that the field is optional and
+ * non-cryptographic, so clearing it returns the codex to one key at the cost
+ * of a words display — and the same must NEVER be possible for key material.
+ */
+describe("dropOptionalSecretField", () => {
+  it("clears an optional display record, purely", async () => {
+    const snap = await makeSnapshot(OLD);
+    snap.arweaveSeeds![0].wordsSecret = await encryptStringV2("words", "a-lost-password");
+    const before = structuredClone(snap);
+
+    const { snapshot: out, dropped } = dropOptionalSecretField(snap, {
+      slice: "arweaveSeeds", id: "as1", field: "wordsSecret",
+    });
+
+    expect(dropped).toBe(true);
+    expect(out.arweaveSeeds![0].wordsSecret).toBeUndefined();
+    // The seed itself — the thing every RSA key derives from — is untouched.
+    expect(out.arweaveSeeds![0].secret).toBe(before.arweaveSeeds![0].secret);
+    expect(snap).toEqual(before);
+  }, T.timeout);
+
+  it("REFUSES to drop key material", async () => {
+    const snap = await makeSnapshot(OLD);
+    const before = structuredClone(snap);
+
+    expect(() =>
+      dropOptionalSecretField(snap, { slice: "arweaveSeeds", id: "as1", field: "secret" }),
+    ).toThrow(/key material/i);
+    expect(snap).toEqual(before);
+  }, T.timeout);
+
+  it("reports `dropped: false` for a field that is not there", async () => {
+    const snap = await makeSnapshot(OLD);
+    const { dropped } = dropOptionalSecretField(snap, {
+      slice: "arweaveSeeds", id: "no-such-seed", field: "wordsSecret",
+    });
+    expect(dropped).toBe(false);
+  }, T.timeout);
 });

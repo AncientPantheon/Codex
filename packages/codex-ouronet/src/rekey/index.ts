@@ -64,6 +64,16 @@ export interface SecretRef {
   field: string;
   read(): string | undefined;
   write(value: string): void;
+  /**
+   * Remove the field entirely. Present ONLY on fields the entity declares
+   * OPTIONAL — and that asymmetry is enforced by the compiler, not by a
+   * comment: the implementations below `delete` the property, which
+   * TypeScript permits only on an optional one. A required `secret` therefore
+   * CANNOT acquire a `clear` by accident, which is the property
+   * {@link dropOptionalSecretField} leans on as its second, independent guard
+   * against clearing key material.
+   */
+  clear?: () => void;
 }
 
 /**
@@ -80,7 +90,7 @@ export function* iterateCodexSecretRefs(snapshot: CodexSnapshot): Generator<Secr
     // SAME `ouroAccounts` `secret`+`backup` dual-field precedent just
     // below. Omitting it here would leave it sealed under the OLD password
     // after a rekey, silently failing to decrypt from then on.
-    yield { slice: "kadenaSeeds", id: s.id, field: "wordsSecret", read: () => s.wordsSecret, write: (v) => { s.wordsSecret = v; } };
+    yield { slice: "kadenaSeeds", id: s.id, field: "wordsSecret", read: () => s.wordsSecret, write: (v) => { s.wordsSecret = v; }, clear: () => { delete s.wordsSecret; } };
   }
   for (const a of snapshot.ouroAccounts ?? []) {
     yield { slice: "ouroAccounts", id: a.id, field: "secret", read: () => a.secret, write: (v) => { a.secret = v; } };
@@ -102,7 +112,7 @@ export function* iterateCodexSecretRefs(snapshot: CodexSnapshot): Generator<Secr
     yield { slice: "arweaveSeeds", id: s.id, field: "secret", read: () => s.secret, write: (v) => { s.secret = v; } };
     // `wordsSecret` — same reasoning as `kadenaSeeds`' own identical
     // yield just above (see `IArweaveSeed.wordsSecret`'s own doc comment).
-    yield { slice: "arweaveSeeds", id: s.id, field: "wordsSecret", read: () => s.wordsSecret, write: (v) => { s.wordsSecret = v; } };
+    yield { slice: "arweaveSeeds", id: s.id, field: "wordsSecret", read: () => s.wordsSecret, write: (v) => { s.wordsSecret = v; }, clear: () => { delete s.wordsSecret; } };
   }
   const identity = snapshot.codexIdentity;
   if (identity) {
@@ -299,6 +309,211 @@ export function describeSecretLocation(where: SecretLocation): string {
   return `${where.slice}${id}.${where.field}`;
 }
 
+// ---------------------------------------------------------------------------
+// What a field left on the WRONG password actually costs
+// ---------------------------------------------------------------------------
+
+/**
+ * What a secret field IS, and therefore what its loss costs.
+ *
+ * `"unknown"` is NOT a synonym for either of the other two and must never be
+ * rendered as one — the same discipline {@link CodexPasswordVerdict}'s
+ * `"indeterminate"` already carries. It means this classifier has no verified
+ * consumer evidence for the field, which is precisely the state that produced
+ * the defect being fixed here: a confident claim nobody had checked.
+ */
+export type SecretMateriality = "key-material" | "display-record" | "unknown";
+
+/** The real, per-field consequence of a secret staying on an older password. */
+export interface SecretConsequence {
+  materiality: SecretMateriality;
+  /** Does losing this field break signing or key reproduction?
+   *  `"unknown"` is a third answer, never a disguised `false`. */
+  affectsSigning: boolean | "unknown";
+  /** May the field be CLEARED (see {@link dropOptionalSecretField}) without
+   *  losing anything unreproducible? True only for optional,
+   *  non-cryptographic records. */
+  droppable: boolean;
+  /** One plain sentence naming the actual cost. Never a blanket claim, never
+   *  a value. */
+  summary: string;
+}
+
+/**
+ * A seed's `wordsSecret` — the consequence that the shipped message got
+ * exactly backwards.
+ *
+ * Evidence, read rather than assumed: the field is consumed by the backup
+ * re-encryption inventory (`codex-core/src/codex/backupReencryption.ts`, which
+ * lists `arweaveSeeds[].wordsSecret` / `kadenaWallets[].wordsSecret`) and by
+ * the "View Seed (words)" reveal (`SeedWordsTab.tsx`, `SeedRevealModal.tsx`,
+ * codex-arweave's `ArweaveSeedsArea`), both of which fall back to the
+ * bitstring view when it is absent or unreadable. NO signing path reads it:
+ * every key derives from `secret`, the bitstring (see `IArweaveSeed.secret`
+ * and `IStoaChainSeed.wordsSecret`'s own doc comments).
+ */
+const WORDS_SECRET_CONSEQUENCE: SecretConsequence = {
+  materiality: "display-record",
+  affectsSigning: false,
+  droppable: true,
+  summary:
+    "An optional record of the words this seed was typed from. Only the " +
+    '"View Seed (words)" display and the backup inventory read it — no ' +
+    "signing or key-derivation path does. The seed's bitstring and every " +
+    "key derived from it are unaffected; losing it costs the words view, " +
+    "which falls back to the bitstring exactly as a Direct-mode seed's " +
+    "always has.",
+};
+
+/** Key material: its loss breaks the operations that need it, stated per
+ *  field rather than as one blanket sentence. */
+const keyMaterial = (summary: string): SecretConsequence => ({
+  materiality: "key-material",
+  affectsSigning: true,
+  droppable: false,
+  summary,
+});
+
+/**
+ * The per-field consequence table, keyed `"<slice>.<field>"`, in lockstep
+ * with {@link iterateCodexSecretRefs} (a `rekey.test.ts` drift guard asserts
+ * every field the inventory yields is classified here — an unclassified new
+ * slice would otherwise reach a user as "unknown consequence" inside the one
+ * message whose entire job is to state the consequence).
+ */
+const SECRET_CONSEQUENCES: Record<string, SecretConsequence> = {
+  "kadenaSeeds.secret": keyMaterial(
+    "The Chainweb seed itself. Every Kadena account derived from it is " +
+      "reproduced from this value, so signing with any of them needs it.",
+  ),
+  "kadenaSeeds.wordsSecret": WORDS_SECRET_CONSEQUENCE,
+  "ouroAccounts.secret": keyMaterial(
+    "The Ouronet account's DALOS key material — needed to sign anything " +
+      "with this account.",
+  ),
+  "ouroAccounts.backup": keyMaterial(
+    "The account's second stored representation of the same key material " +
+      "(its recovery copy). Losing it removes the fallback the account is " +
+      "recovered from.",
+  ),
+  "pureKeypairs.encryptedPrivateKey": keyMaterial(
+    "The keypair's private key. Signing with this key is impossible " +
+      "without it.",
+  ),
+  "foreignKeys.encryptedKeyfile": keyMaterial(
+    "The foreign key's keyfile (e.g. an Arweave JWK). Every operation that " +
+      "signs or uploads with this key needs it.",
+  ),
+  "arweaveSeeds.secret": keyMaterial(
+    "The 1600-bit bitstring every RSA-4096 Arweave key of this codex is " +
+      "deterministically derived from. It is the only thing that can " +
+      "reproduce those keys.",
+  ),
+  "arweaveSeeds.wordsSecret": WORDS_SECRET_CONSEQUENCE,
+};
+
+for (const field of CODEX_IDENTITY_SECRET_FIELDS) {
+  SECRET_CONSEQUENCES[`codexIdentity.${field}`] = keyMaterial(
+    "CodexID key material — the identity's own seed/bitstring/key " +
+      "representations. Registering, proving or signing as this CodexID " +
+      "needs it.",
+  );
+}
+
+/**
+ * What a given secret field staying sealed under an older password ACTUALLY
+ * costs.
+ *
+ * WHY THIS EXISTS (owner-reported, 2026-12-14): a password change reported
+ * one skipped field, `arweaveSeeds[].wordsSecret`, and told the owner that
+ * "any operation that needs them (e.g. signing) will fail" and to contact
+ * support. For that field the signing claim is false — verified against every
+ * consumer, see {@link WORDS_SECRET_CONSEQUENCE} — and "contact support" was
+ * a dead end offered in place of two repairs that both already existed.
+ * Telling an owner their codex is damaged, over a field whose loss costs a
+ * display, is a worse outcome than the skip itself.
+ *
+ * Answers `"unknown"` for anything it has no evidence about, deliberately: a
+ * guess in this message is the defect, not the fix.
+ */
+export function describeSecretConsequence(
+  where: Pick<SecretLocation, "slice" | "field">,
+): SecretConsequence {
+  return (
+    SECRET_CONSEQUENCES[`${where.slice}.${where.field}`] ?? {
+      materiality: "unknown",
+      affectsSigning: "unknown",
+      droppable: false,
+      summary:
+        "This field's consumers have not been established, so its " +
+        "consequence is unknown. Treat it as key material until someone has " +
+        "read what reads it.",
+    }
+  );
+}
+
+/**
+ * Clear an OPTIONAL secret field that nothing can recover — the honest third
+ * option when neither the new password nor a candidate opens it.
+ *
+ * `arweaveSeeds[].wordsSecret` cannot be "remade on the spot": words →
+ * bitstring is a one-way hash and the words were "thrown away the instant the
+ * bitstring was derived" (the field's own doc comment). No seed, private key
+ * or bitstring reproduces them, so offering to regenerate it would be a lie
+ * dressed as a feature. What IS true is that the field is optional and
+ * non-cryptographic, so clearing it returns the codex to a single key at the
+ * cost of a words display — the seed and every key under it are untouched.
+ *
+ * TWO INDEPENDENT GUARDS, because this destroys a ciphertext:
+ *   1. {@link describeSecretConsequence} must mark the field `droppable`.
+ *      Key material and anything `"unknown"` are refused outright.
+ *   2. The locator must actually expose `clear`, which — see
+ *      {@link SecretRef.clear} — the compiler only allows on a field the
+ *      entity declares optional.
+ *
+ * Never automatic. The caller offers it; the owner chooses it. The words may
+ * still sit in a backup taken before the damage, and an owner who wants to
+ * hunt for the old password must be able to.
+ *
+ * Pure: the caller's snapshot is never mutated.
+ */
+export function dropOptionalSecretField(
+  snapshot: CodexSnapshot,
+  where: SecretLocation,
+): { snapshot: CodexSnapshot; dropped: boolean } {
+  const consequence = describeSecretConsequence(where);
+  if (!consequence.droppable) {
+    const why =
+      consequence.materiality === "key-material"
+        ? "it is key material"
+        : "its consumers are unestablished, so it is treated as key material";
+    throw new Error(
+      `dropOptionalSecretField: refusing to clear ` +
+        `${describeSecretLocation(where)} — ${why}. ${consequence.summary} ` +
+        `Clearing it would destroy the only copy.`,
+    );
+  }
+
+  const next = structuredClone(snapshot);
+  for (const ref of iterateCodexSecretRefs(next)) {
+    if (ref.slice !== where.slice || ref.id !== where.id || ref.field !== where.field) continue;
+    if (!ref.clear) {
+      // Classified droppable but not clearable: the table and the inventory
+      // have drifted. Refuse rather than reach past the locator.
+      throw new Error(
+        `dropOptionalSecretField: ${describeSecretLocation(where)} is not a ` +
+          `clearable (optional) field.`,
+      );
+    }
+    const blob = ref.read();
+    if (typeof blob !== "string" || blob.length === 0) return { snapshot: next, dropped: false };
+    ref.clear();
+    return { snapshot: next, dropped: true };
+  }
+  // No such field in this snapshot (wrong id, or the entity is gone).
+  return { snapshot: next, dropped: false };
+}
+
 /**
  * Repairs secrets left sealed under a DIFFERENT password than the codex's
  * current one, by re-sealing whatever `candidatePassword` can open.
@@ -443,10 +658,29 @@ export interface RekeySkip {
   reason: string;
 }
 
-/** The result of a re-key: the new snapshot + any skipped (non-dropped) fields. */
+/**
+ * One secret that did not open under the old password but DID open under the
+ * new one, and is now sealed under it with everything else.
+ *
+ * Deliberately a distinct shape from both outcomes it sits between: it is not
+ * a {@link RekeySkip} (no `reason` — nothing went wrong that the owner must
+ * act on) and it is not an ordinary success (those are not reported at all).
+ * `how` names the key that rescued it, so the message can say what actually
+ * happened instead of implying the field was re-keyed like the rest.
+ */
+export interface RekeyRepair extends SecretLocation {
+  how: "new-password";
+}
+
+/** The result of a re-key: the new snapshot, any skipped (non-dropped)
+ *  fields, and any field the NEW password rescued.
+ *
+ *  `repaired` is ADDITIVE: every existing caller destructuring
+ *  `{ snapshot, skipped }` is unaffected. */
 export interface RekeyResult {
   snapshot: CodexSnapshot;
   skipped: RekeySkip[];
+  repaired: RekeyRepair[];
 }
 
 /**
@@ -460,6 +694,19 @@ export async function rekeyCodex(
   snapshot: CodexSnapshot,
   oldPassword: string,
   newPassword: string,
+  /** Reported once per secret field, as `(done, total, stage)`.
+   *
+   *  THE SAME REASON `resealStaleSecrets` TAKES ONE, and this walk is the one
+   *  users actually hit: a change-password re-derives EVERY secret twice (a
+   *  decrypt under the old password and an encrypt under the new), each a
+   *  PBKDF2-SHA512/600k derivation. On a real codex that is a minutes-long,
+   *  completely motionless wait, which a user cannot tell apart from a dead
+   *  button — reported from the field as a permanently-stuck "Submitting…".
+   *
+   *  `total` is fixed before the walk starts so a bar can be drawn
+   *  immediately rather than growing as it discovers work. `stage` is a field
+   *  LOCATION and never contains a secret. */
+  onProgress?: (done: number, total: number, stage: string) => void,
 ): Promise<RekeyResult> {
   // Work on a deep clone so the caller's snapshot is never touched, even on a
   // mid-way throw. structuredClone is isomorphic (Node 17+ / browsers) and the
@@ -487,17 +734,50 @@ export async function rekeyCodex(
   }
   // No decryptable secrets at all (empty codex, or every blob corrupt): nothing
   // to verify against and nothing to lose — return the clone unchanged.
-  if (!verified) return { snapshot: next, skipped: [] };
+  if (!verified) return { snapshot: next, skipped: [], repaired: [] };
 
   // ── Re-key pass: decrypt-old → encrypt-new-V2 per field; skip-not-drop.
   const skipped: RekeySkip[] = [];
+  const repaired: RekeyRepair[] = [];
+  // Only fields that actually CARRY a blob are work, so the denominator
+  // matches what the user will see advance. Counting every ref would stall a
+  // bar on the empty ones and then jump.
+  const total = refs.filter((r) => !!r.read()).length;
+  let done = 0;
+  onProgress?.(0, total, "Re-encrypting the codex");
   for (const ref of refs) {
     const blob = ref.read();
     if (!blob) continue;
     try {
       const plain = await smartDecrypt(blob, oldPassword);
       ref.write(await encryptStringV2(plain, newPassword));
+      done += 1;
+      onProgress?.(done, total, describeSecretLocation(ref));
     } catch (err) {
+      // A skipped field is still work DONE as far as the bar is concerned —
+      // otherwise a codex with one bad blob never reaches 100% and reads as
+      // another hang, which is the defect this parameter exists to remove.
+      done += 1;
+      onProgress?.(done, total, describeSecretLocation(ref));
+      // ── TRY THE NEW PASSWORD BEFORE REPORTING A SKIP.
+      //
+      // Owner-reported, 2026-12-14: a change from `J@n@08071983.` to
+      // `J@n@08071983` reported `arweaveSeeds[].wordsSecret` skipped. Those
+      // two passwords differ by ONE trailing character — and the 2026-12-06
+      // incident (see `resealStaleSecrets` above) sealed exactly that field
+      // under exactly that one-character typo. So the key the straggler is
+      // sealed under is very plausibly the password being changed TO, and
+      // nothing tried it: the owner was told their codex was damaged and to
+      // contact support, over a field the destination password opens.
+      //
+      // Free to attempt: no prompt, no decision, two derivations on a field
+      // that was about to be declared unusable. A field it does not open is
+      // still skipped below, unchanged — this narrows the skip list, it
+      // never swallows it.
+      if (await resealUnderNewPassword(ref, blob, newPassword)) {
+        repaired.push({ slice: ref.slice, id: ref.id, field: ref.field, how: "new-password" });
+        continue;
+      }
       // oldPassword is verified, so this is a genuinely un-decryptable field
       // (corrupt, or encrypted under a different key). Keep the original blob.
       skipped.push({
@@ -509,5 +789,38 @@ export async function rekeyCodex(
     }
   }
 
-  return { snapshot: next, skipped };
+  return { snapshot: next, skipped, repaired };
+}
+
+/**
+ * Does `newPassword` open this field? If so, leave it sealed under
+ * `newPassword` and report `true`.
+ *
+ * The re-seal is a V2 refresh of a field that already opens under the
+ * destination key — the same "a re-key is the moment to upgrade any lingering
+ * V1 envelope" rule the main walk follows. It is VERIFIED before the original
+ * is discarded (decrypt the new envelope back and compare, exactly as
+ * {@link resealStaleSecrets} does before overwriting the only copy); if that
+ * verification fails the ORIGINAL ciphertext is kept, which is still readable
+ * under `newPassword` — the outcome for the owner is identical, so the field
+ * is still a repair, just not a rewrite.
+ */
+async function resealUnderNewPassword(
+  ref: SecretRef,
+  blob: string,
+  newPassword: string,
+): Promise<boolean> {
+  let plain: string;
+  try {
+    plain = await smartDecrypt(blob, newPassword);
+  } catch {
+    return false; // Sealed under neither password — a genuine skip.
+  }
+  try {
+    const resealed = await encryptStringV2(plain, newPassword);
+    if ((await smartDecrypt(resealed, newPassword)) === plain) ref.write(resealed);
+  } catch {
+    // Keep the original: it already opens under the new password.
+  }
+  return true;
 }

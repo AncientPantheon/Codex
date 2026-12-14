@@ -16,7 +16,8 @@ import {
   MASTER_CHAINWEB_SEED,
   OURONET_CODEX_MASTER,
 } from "@ancientpantheon/codex-core";
-import type { RekeySkip } from "../rekey/index.js";
+import type { RekeySkip, RekeyRepair } from "../rekey/index.js";
+import { describeSecretConsequence, describeSecretLocation } from "../rekey/index.js";
 
 /** Base class for all codex-related errors. */
 export class CodexError extends Error {
@@ -603,37 +604,87 @@ export class CodexGuardError extends CodexError {
  * it can't decrypt under the old password, it just keeps the ORIGINAL
  * ciphertext and reports the skip. But a skip left silently unreported is
  * its own hazard: the password cache moves to the new password for
- * everything else, so the next time that one secret is needed for signing
- * (e.g. a stoic seed's `secret`, read by `resolveStoicKeypair` for Rotate
- * Payment Key / Rotate Guard), decrypting it with the now-current password
- * genuinely fails — a real AES-GCM auth-tag mismatch, confirmed live
- * (`docs/work/debug/two-real-codex-bugs.md`, bug 1) on a codex that had been
- * through exactly this silent-skip path before. The user sees a cryptic
- * crypto failure on an already-unlocked, already-correctly-authenticated
- * codex, with no link back to the password change that caused it.
+ * everything else, so a field that genuinely IS key material stops working
+ * on the next operation that needs it (a real AES-GCM auth-tag mismatch,
+ * confirmed live — `docs/work/debug/two-real-codex-bugs.md`, bug 1).
+ * Throwing surfaces the problem at the ONE moment it is still cheap to fix.
  *
- * Throwing here — instead of discarding `skipped` — surfaces the problem at
- * the ONE moment it can still be fixed cheaply: right after the change,
- * while the user still remembers (or can re-derive) the field's actual
- * password, rather than months later as an unexplained signing failure.
+ * WHAT THIS MESSAGE USED TO SAY, AND WHY IT WAS REWRITTEN (owner-reported,
+ * 2026-12-14): it claimed, for every field alike, that "any operation that
+ * needs them (e.g. signing) will fail until this is resolved" and told the
+ * owner to "contact support … rather than changing the password again".
+ * The one field that actually triggered it was `arweaveSeeds[].wordsSecret`
+ * — an optional, non-cryptographic record of the words a seed was typed
+ * from. NO signing path reads it (verified against every consumer; see
+ * `describeSecretConsequence`), and every Arweave key derives from `secret`,
+ * the bitstring, which rekeyed fine. Telling an owner their codex is damaged
+ * and to stop touching it, over a field whose loss costs a display, is a
+ * worse outcome than the skip itself.
+ *
+ * So the message is now assembled PER FIELD from
+ * {@link describeSecretConsequence} — key material says what it breaks, a
+ * display record says what it actually costs, and an unclassified field says
+ * its consequence is unknown rather than guessing either way. "Contact
+ * support" is gone: there are two in-app repairs now
+ * (`repairSkippedSecretsWithPassword`, and dropping an optional field), and
+ * the UI that catches this error offers both.
  */
 export class CodexPasswordChangeIncompleteError extends CodexError {
   public override readonly name = "CodexPasswordChangeIncompleteError";
   public readonly skipped: readonly RekeySkip[];
+  /** Fields the NEW password itself rescued during the same change — not
+   *  damage, and reported as such (design D1). Optional so every existing
+   *  one-argument construction keeps working. */
+  public readonly repaired: readonly RekeyRepair[];
 
-  constructor(skipped: readonly RekeySkip[]) {
-    const fields = skipped
-      .map((s) => (s.id ? `${s.slice}.${s.field} (${s.id})` : `${s.slice}.${s.field}`))
-      .join(", ");
+  constructor(skipped: readonly RekeySkip[], repaired: readonly RekeyRepair[] = []) {
+    const plural = skipped.length === 1 ? "secret" : "secrets";
+    const lines = skipped.map((s) => {
+      const consequence = describeSecretConsequence(s);
+      return `${describeSecretLocation(s)} — ${consequence.summary} ${signingClause(consequence.affectsSigning)}`;
+    });
+    const repairedNote =
+      repaired.length === 0
+        ? ""
+        : ` ${repaired.length} other ${repaired.length === 1 ? "field was" : "fields were"} ` +
+          `sealed under a different password, but your NEW password opened ` +
+          `${repaired.length === 1 ? "it" : "them"} and ${repaired.length === 1 ? "it has" : "they have"} ` +
+          `been repaired: ${repaired.map(describeSecretLocation).join(", ")}.`;
+    // The drop is mentioned only when a skipped field is ACTUALLY droppable.
+    // Offering an option that does not exist for the field in hand is how
+    // "contact support" became a dead end in the first place.
+    const dropNote = skipped.some((s) => describeSecretConsequence(s).droppable)
+      ? ` You can repair this here: try the password you think the field was ` +
+        `sealed under, or — for the optional, non-cryptographic record${
+          skipped.length === 1 ? "" : "s"
+        } above — drop it with its cost stated.`
+      : ` You can repair this here: try the password you think the field was ` +
+        `sealed under.`;
     super(
-      `Password changed, but ${skipped.length} secret${skipped.length === 1 ? "" : "s"} ` +
-        `could not be moved to the new password and remain protected by the ` +
-        `OLD password: ${fields}. Everything else now uses the new password. ` +
-        `Those fields will keep working with their old password, but any ` +
-        `operation that needs them (e.g. signing) will fail until this is ` +
-        `resolved — contact support with this message rather than changing ` +
-        `the password again, which will not fix it.`
+      `Password changed. ${skipped.length} ${plural} could not be moved to the ` +
+        `new password and ${skipped.length === 1 ? "remains" : "remain"} sealed ` +
+        `under a different one. Everything else now uses the new password.` +
+        `${repairedNote} ${lines.join(" ")}${dropNote}`
     );
     this.skipped = skipped;
+    this.repaired = repaired;
   }
+}
+
+/**
+ * The signing half of a field's consequence, as a sentence.
+ *
+ * THREE-VALUED on purpose: `"unknown"` is not a disguised `false`. The defect
+ * this whole class was rewritten for was a confident claim nobody had
+ * checked, so an unclassified field must say so instead of inheriting either
+ * answer.
+ */
+function signingClause(affectsSigning: boolean | "unknown"): string {
+  if (affectsSigning === true)
+    return "Operations that need it — signing, or reproducing the keys under it — cannot run until it is recovered.";
+  if (affectsSigning === false)
+    return "Signing and key derivation are unaffected.";
+  // The summary already says "treat it as key material" for this case, so the
+  // clause states the three-valued answer and stops there.
+  return "Whether signing is affected is unknown.";
 }

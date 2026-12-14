@@ -60,7 +60,7 @@ import type { IKeyset } from "../types/entities.js";
 // consumers — into the store's import graph.
 import { parseObservableOuronetAccountAddress } from "../accounts/ouronetAddress.js";
 import { encryptStringV2, smartDecrypt, isEncryptedV2 } from "@stoachain/stoa-core/crypto";
-import { iterateCodexSecretRefs, rekeyCodex, resealStaleSecrets, findStaleSecrets, type RekeySkip, type ResealReport, type StaleScanReport } from "../rekey/index.js";
+import { iterateCodexSecretRefs, rekeyCodex, resealStaleSecrets, findStaleSecrets, dropOptionalSecretField, describeSecretLocation, type RekeySkip, type RekeyRepair, type ResealReport, type SecretLocation, type StaleScanReport } from "../rekey/index.js";
 import {
   runStructuralMigration,
   type StructuralMigrationNeedsInput,
@@ -519,8 +519,19 @@ export interface CodexStoreActions {
    *  `saveAll`, mirror the re-keyed slices into state, and re-cache the session
    *  under the new password. Throws `WrongPasswordError` (from rekeyCodex's
    *  pre-flight) on a bad old password BEFORE anything is persisted. Returns any
-   *  fields that could not be re-keyed (skip-not-dropped, kept verbatim). */
-  changeCodexPassword(oldPassword: string, newPassword: string): Promise<{ skipped: RekeySkip[] }>;
+   *  fields that could not be re-keyed (skip-not-dropped, kept verbatim) and any
+   *  that `newPassword` itself rescued (`repaired` — see `rekeyCodex`). */
+  changeCodexPassword(
+    oldPassword: string,
+    newPassword: string,
+    /** OPTIONAL per-field progress, forwarded verbatim to `rekeyCodex` —
+     *  see that parameter's own doc for why a rotation needs one (~2
+     *  PBKDF2-SHA512/600k derivations per secret field; on a real codex a
+     *  minutes-long motionless wait, reported from the field as a
+     *  permanently-stuck "Submitting…"). Additive: every existing two-argument
+     *  caller is unaffected. */
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ): Promise<{ skipped: RekeySkip[]; repaired: RekeyRepair[] }>;
   /** Re-seals any secret sealed under `candidatePassword` so it opens under
    *  the codex's CURRENT password. Healthy fields are left byte-identical;
    *  fields that open under neither password are reported, never touched.
@@ -529,6 +540,36 @@ export interface CodexStoreActions {
     candidatePassword: string,
     onProgress?: (done: number, total: number, stage: string) => void,
   ): Promise<ResealReport>;
+  /** The candidate-password repair, named for the flow that needs it: the
+   *  aftermath of a password change that still reports a skipped secret.
+   *
+   *  A THIN DELEGATE to `resealStaleCodexSecrets`, deliberately — the repair
+   *  itself (`resealStaleSecrets`) already existed and the defect was only
+   *  that this flow pointed at "contact support" instead of at it. A second
+   *  implementation is how one of the two ends up without the direction
+   *  guard that stops a wrong "current" password from re-sealing the whole
+   *  codex under a string the owner typed by mistake.
+   *
+   *  `candidatePassword` is the password the owner thinks the field was
+   *  sealed under; the destination is always the codex's live cached
+   *  password, never a caller's. A wrong candidate changes nothing. */
+  repairSkippedSecretsWithPassword(
+    candidatePassword: string,
+    onProgress?: (done: number, total: number, stage: string) => void,
+  ): Promise<ResealReport>;
+  /** Clear ONE optional, non-cryptographic secret that neither the current
+   *  password nor any candidate can open — the honest last resort when a
+   *  skipped field cannot be recovered and cannot be regenerated
+   *  (`arweaveSeeds[].wordsSecret`: words → bitstring is one-way, so nothing
+   *  can reproduce them).
+   *
+   *  NEVER AUTOMATIC and never silent: the caller offers it, the owner picks
+   *  it. Refuses, before writing anything, either if
+   *  `describeSecretConsequence` does not mark the field droppable (key
+   *  material, or anything whose consumers are unestablished), or if the
+   *  field actually OPENS under the current password — a readable words
+   *  record is not damage, whatever an older skip report still claims. */
+  dropSkippedSecretField(where: SecretLocation): Promise<void>;
   /** READ-ONLY scan for secrets that do not open under the codex's current
    *  password. Writes nothing. Run it before something irreversible — see
    *  `findStaleSecrets` for why the discovery path exists at all. */
@@ -2355,16 +2396,21 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
         set({ passwordCache: null, locked: true });
       },
 
-      async changeCodexPassword(oldPassword: string, newPassword: string) {
+      async changeCodexPassword(
+        oldPassword: string,
+        newPassword: string,
+        onProgress?: (done: number, total: number, stage: string) => void,
+      ) {
         // Assemble the COMPLETE current snapshot (all slices) from live state,
         // then re-key it purely. rekeyCodex verifies oldPassword pre-flight and
         // throws WrongPasswordError BEFORE we touch the adapter, so a wrong
         // password never persists a partial state.
         const current = buildForeignKeySnapshot(get(), get().foreignKeys);
-        const { snapshot: rekeyed, skipped } = await rekeyCodex(
+        const { snapshot: rekeyed, skipped, repaired } = await rekeyCodex(
           current,
           oldPassword,
           newPassword,
+          onProgress,
         );
         // Persist the fully re-keyed snapshot (adapter-guarded + touch), then
         // mirror the re-keyed secret slices into state and re-cache the session
@@ -2384,7 +2430,11 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
           codexIdentity: rekeyed.codexIdentity,
         });
         get().actions.authenticate(newPassword);
-        return { skipped };
+        // `repaired` is additive — fields that did not open under the old
+        // password but DID open under the new one, and are now sealed under
+        // it with everything else (see `rekeyCodex`'s own note on the
+        // 2026-12-14 report). Callers reading only `skipped` are unaffected.
+        return { skipped, repaired };
       },
 
       async scanStaleCodexSecrets(
@@ -2437,6 +2487,77 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
           codexIdentity: repaired.codexIdentity,
         });
         return report;
+      },
+
+      async repairSkippedSecretsWithPassword(
+        candidatePassword: string,
+        onProgress?: (done: number, total: number, stage: string) => void,
+      ) {
+        // Deliberately a one-line delegate: `resealStaleCodexSecrets` (and
+        // the pure `resealStaleSecrets` beneath it) IS this repair, including
+        // its direction guard and its byte-identical treatment of healthy
+        // fields. What was missing was never the repair — it was a way to
+        // reach it from the password-change aftermath, which instead told the
+        // owner to contact support. See this action's declaration for why a
+        // parallel implementation would be a hazard rather than a
+        // convenience.
+        return get().actions.resealStaleCodexSecrets(candidatePassword, onProgress);
+      },
+
+      async dropSkippedSecretField(where: SecretLocation) {
+        const label = describeSecretLocation(where);
+        const current = buildForeignKeySnapshot(get(), get().foreignKeys);
+
+        // GUARD 1 (free): materiality. `dropOptionalSecretField` refuses key
+        // material and anything whose consumers are unestablished, with the
+        // per-field consequence in the message — that classifier is the one
+        // source of truth for "what does losing this cost", so the refusal is
+        // not restated here.
+        const { snapshot: next, dropped } = dropOptionalSecretField(current, where);
+        // Nothing to clear (wrong id, or the field is already absent). Not an
+        // error, and emphatically not a write.
+        if (!dropped) return;
+
+        // GUARD 2 (one derivation): a field that OPENS under the current
+        // password is a working words record, not damage — whatever a skip
+        // report from an earlier run still says about it. One
+        // PBKDF2-SHA512/600k derivation is the difference between clearing
+        // damage and destroying data.
+        const password = get().actions.getPassword();
+        let blob: string | undefined;
+        for (const ref of iterateCodexSecretRefs(current)) {
+          if (ref.slice === where.slice && ref.id === where.id && ref.field === where.field) {
+            blob = ref.read();
+            break;
+          }
+        }
+        let opensUnderCurrent = false;
+        if (typeof blob === "string" && blob.length > 0) {
+          try {
+            await smartDecrypt(blob, password);
+            opensUnderCurrent = true;
+          } catch {
+            // Unreadable under the codex's own password — the state this
+            // action exists for.
+          }
+        }
+        if (opensUnderCurrent) {
+          throw new Error(
+            `dropSkippedSecretField: refusing to clear ${label} — it opens ` +
+              `under this codex's current password, so it is a working record, ` +
+              `not damage. Nothing was changed.`,
+          );
+        }
+
+        await persistAndTouch((a) => a.saveAll(next));
+        set({
+          kadenaSeeds: next.kadenaSeeds,
+          ouroAccounts: next.ouroAccounts,
+          pureKeypairs: next.pureKeypairs,
+          foreignKeys: next.foreignKeys ?? [],
+          arweaveSeeds: next.arweaveSeeds ?? [],
+          codexIdentity: next.codexIdentity,
+        });
       },
 
       async importRestoredCodex(

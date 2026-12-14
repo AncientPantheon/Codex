@@ -2,6 +2,55 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.12.0 — 2026-12-15
+
+**MINOR — changing the codex password reported nothing, then dead-ended.**
+Three defects on one flow, all reported from the field.
+
+**1. "Submitting…" with nothing happening.** It was never a hang: a change
+re-derives EVERY secret twice (a decrypt under the old password, an encrypt
+under the new), each a PBKDF2-SHA512/600k derivation — on a real codex ~105
+fields, so minutes of a completely motionless screen, indistinguishable from a
+dead button. The card had always passed a progress reporter; the seam called
+`changeCodexPassword` with two arguments and dropped it, and `rekeyCodex`
+accepted no progress parameter at all. Both now thread it, and the card renders
+a determinate bar with a FIXED total (fixed before the walk, so it cannot
+re-scale mid-flight and read as a stall) plus the field path being worked.
+`stage` is a field LOCATION and never contains a secret.
+
+**2. The message about a skipped secret was wrong where it mattered most.** A
+real change reported `arweaveSeeds[].wordsSecret` skipped and told the user
+"any operation that needs them (e.g. signing) will fail … contact support".
+For that field this is FALSE: it is read only by the backup re-encryption
+inventory and the "View Seed" display — no signing path reads it, and every
+Arweave key derives from `secret` (the bitstring), which rekeys fine. It is an
+optional, non-cryptographic record of the words the user typed. The message now
+states the real per-field consequence from a new `describeSecretConsequence`
+classifier whose `affectsSigning` is THREE-VALUED (`"unknown"` is not a
+disguised `false`), and a drift guard fails the build if a new secret field is
+left unclassified.
+
+**3. There was no recovery, only a dead end.** Now, in order:
+- the NEW password is tried automatically against every skipped field, and a
+  field it opens is repaired in passing and reported as repaired, not damage —
+  which matters because a change that ONLY repairs has nothing skipped and
+  therefore no error to throw, so it is reported on the SUCCESS path rather
+  than routed through the error channel;
+- a candidate password can be entered in place, routed to the existing
+  `resealStaleSecrets`. A wrong candidate fails loudly and changes nothing;
+- an unrecoverable OPTIONAL field can be dropped, with the cost stated and
+  never automatically. `wordsSecret` is NOT regenerable — words → bitstring is
+  one-way and the words are discarded when the bitstring is derived — so the
+  UI says so instead of implying a seed or private key can rebuild it.
+  Dropping refuses key material twice over: by the classifier, and by the type
+  system (the `clear()` seam exists only on fields the entity declares
+  optional). It also refuses a field that still opens under the current
+  password, so a stale skip report cannot trigger a destructive repair.
+
+Also: the show/hide password toggles render an eye icon instead of the words
+"Show"/"Hide". The `aria-label` seam is unchanged, so screen-reader behaviour
+and every existing test are untouched.
+
 ## 1.11.0 — 2026-12-13
 
 **MINOR — a newly created codex could inherit the previous one.** Reported from
