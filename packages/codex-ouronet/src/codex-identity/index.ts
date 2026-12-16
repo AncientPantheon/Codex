@@ -48,3 +48,8 @@ export type {
 // OuronetUI can decide whether to SHOW that step without knowing that koala
 // is BIP39.
 export { isKoalaMnemonic, normaliseKoalaMnemonic } from "./legacyKoala.js";
+
+// Master-seed dictionary-compatibility badges (docs/work/
+// codex-info-barebone-enriched): chainweaver counterpart to the koala
+// detection above, same reasoning, same never-throws discipline.
+export { isChainweaverMnemonic, normaliseChainweaverMnemonic } from "./legacyChainweaver.js";

@@ -22,6 +22,10 @@ export interface CodexIdentityView {
     executor: string;
     registeredBy: string;
   }) => UnsignedPactTx;
+  /** Compute-and-cache the Master Codex Seed's Koala/Chainweaver dictionary
+   *  badges (docs/work/codex-info-barebone-enriched). Exposed verbatim — the
+   *  action does the identity/password-cache checks and never throws. */
+  ensureMasterSeedDictionaryBadge: () => Promise<{ koala: boolean; chainweaver: boolean } | null>;
 }
 
 export function useCodexIdentity(): CodexIdentityView {
@@ -34,5 +38,6 @@ export function useCodexIdentity(): CodexIdentityView {
   return {
     identity,
     buildRegisterTx: actions.buildRegisterCodexIdentityTx,
+    ensureMasterSeedDictionaryBadge: actions.ensureMasterSeedDictionaryBadge,
   };
 }

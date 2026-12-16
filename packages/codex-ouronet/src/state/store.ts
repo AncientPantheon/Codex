@@ -68,6 +68,7 @@ import {
 } from "../structural-migration/index.js";
 import { KadenaWalletBuilder as StoaChainWalletBuilder } from "@stoachain/stoa-core/wallet";
 import { isKoalaMnemonic, normaliseKoalaMnemonic } from "../codex-identity/legacyKoala.js";
+import { isChainweaverMnemonic } from "../codex-identity/legacyChainweaver.js";
 import { deriveStoaDalosKeypairAtIndex } from "../wallet/stoaDalosKeygen.js";
 import { Apollo, DalosGenesis } from "@ouronet/dalos-crypto/registry";
 import type { FullKey } from "@ouronet/dalos-crypto/registry";
@@ -1076,6 +1077,20 @@ export interface CodexStoreActions {
     executor: string;
     registeredBy: string;
   }): UnsignedPactTx;
+
+  /** Compute-and-cache the Master Codex Seed's dictionary-compatibility
+   *  badges (docs/work/codex-info-barebone-enriched) — whether its words are
+   *  ALSO valid Koala and/or Chainweaver mnemonics. Computed once, lazily:
+   *  at kickstart time, or on first unlock thereafter for a codex that
+   *  predates this field.
+   *
+   *  No identity yet (legacy v0.2 or pre-kickstart) → `null`, no decrypt.
+   *  Already computed (`masterSeedDictionaries !== undefined`) → returns the
+   *  cached value verbatim, no re-decrypt. Locked (no cached password) →
+   *  `null`, never throws, never mutates `codexIdentity` — the caller retries
+   *  after unlock. Otherwise decrypts `encryptedSeedWords` once, classifies,
+   *  persists the result onto `codexIdentity`, and returns it. */
+  ensureMasterSeedDictionaryBadge(): Promise<{ koala: boolean; chainweaver: boolean } | null>;
 
   // ----- active selection -----
   setActiveStoaChainWallet(id: string | null): void;
@@ -4408,6 +4423,75 @@ export function createCodexStore(): UseBoundStore<StoreApi<CodexStoreState>> {
           function: "A_RegisterCodexIdentity",
           args,
         };
+      },
+
+      async ensureMasterSeedDictionaryBadge() {
+        const identity = get().codexIdentity;
+        // No identity yet — legacy v0.2 or pre-kickstart. Nothing to compute.
+        if (identity === undefined) return null;
+
+        // Already computed — return the cached value verbatim, no re-decrypt.
+        if (identity.masterSeedDictionaries !== undefined) {
+          return identity.masterSeedDictionaries;
+        }
+
+        const cache = get().passwordCache;
+        const now = Date.now();
+        if (!cache || cache.expiresAt <= now) {
+          // Locked — absent, or TTL-expired (same expiry check as
+          // getPassword() above; a stale cache must not be treated as a
+          // live one). The caller retries after unlock; never throws,
+          // never mutates — same "can't invent an expectation it does not
+          // have" discipline as the rekey guard's password-cache read above.
+          return null;
+        }
+        const password = cache.value;
+
+        try {
+          const plain = await smartDecrypt(identity.encryptedSeedWords, password);
+
+          // seedWordsPayload (encryption.ts) wraps non-"words" modes as
+          // `JSON.stringify({mode, value})`; the "words" mode leaves the raw
+          // space-separated string untouched, which is never valid JSON (a
+          // bare string containing spaces fails JSON.parse). So: parses to an
+          // object carrying `mode` → wrapped non-word payload; anything else
+          // (JSON.parse throws, or parses to something else entirely) → the
+          // raw words string.
+          let isWrappedNonWords = false;
+          try {
+            const parsed: unknown = JSON.parse(plain);
+            isWrappedNonWords =
+              typeof parsed === "object" && parsed !== null && "mode" in (parsed as Record<string, unknown>);
+          } catch {
+            isWrappedNonWords = false;
+          }
+
+          const computed: { koala: boolean; chainweaver: boolean } | null = isWrappedNonWords
+            ? null
+            : { koala: await isKoalaMnemonic(plain), chainweaver: await isChainweaverMnemonic(plain) };
+
+          // TOCTOU guard: the two awaits above (smartDecrypt, then the
+          // mnemonic checks) give a concurrent resetCodex() a window to
+          // clear codexIdentity out from under this call. Re-check against
+          // the SAME identity captured at entry — by its stable
+          // encryptedSeedWords field, since resetCodex() replaces the whole
+          // slot rather than mutating it in place — before persisting. If
+          // it changed or vanished, discard the computed result instead of
+          // resurrecting a stale/malformed codexIdentity.
+          const liveIdentity = get().codexIdentity;
+          if (liveIdentity === undefined || liveIdentity.encryptedSeedWords !== identity.encryptedSeedWords) {
+            return null;
+          }
+
+          set({ codexIdentity: { ...liveIdentity, masterSeedDictionaries: computed } });
+          await persistAndTouch((a) => a.saveCodexIdentity(get().codexIdentity));
+          return computed;
+        } catch {
+          // Documented "never throws" contract (useCodexIdentity.ts's own
+          // doc comment on this action) — any decrypt/classify failure
+          // resolves null instead of rejecting.
+          return null;
+        }
       },
 
       // ----- active selection (no persistence — runtime only) -----

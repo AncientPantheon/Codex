@@ -43,13 +43,29 @@
  * mainnet, morphing the Stoa/UrStoa selector to Kadena-named) is explicit
  * FUTURE work — owner's own words: "that would be the next round of
  * refinement." Nothing here implies a working switcher exists yet.
+ *
+ * BAREBONE/ENRICHED BREAKDOWN (docs/work/codex-info-barebone-enriched): the
+ * old inline addressBook/kadenaSeeds/ouroAccounts/pureKeypairs/watchList
+ * counting (two of four Address Book types, one blended Watched total, no
+ * App Data visibility at all) is replaced by a single call to
+ * `classifyCodexInventory` — the shared pure classifier codex-ouronet's
+ * state layer exposes. Its `classification` field ("barebone" | "enriched")
+ * answers "is this codex fully reconstructible from the Master Seed alone,
+ * or does it hold user-added material?" The Master Codex Seed row shows
+ * whether the seed's words also validate under the legacy Koala/Chainweaver
+ * checksum schemes — a cached field (`ICodexIdentity.masterSeedDictionaries`)
+ * computed lazily, once per unlock, via `ensureMasterSeedDictionaryBadge()`.
  */
 
+import { useEffect } from "react";
 import {
   CODEX_PACKAGE_VERSION_OUTPUT,
   formatCodexShapeVersionLabel,
 } from "@ancientpantheon/codex-core";
-import { useCodex } from "../../hooks/index.js";
+import { useCodex, useCodexIdentity } from "../../hooks/index.js";
+import { useCodexStore } from "../../provider/index.js";
+import type { CodexStoreState } from "../../state/store.js";
+import { classifyCodexInventory } from "../../codex/classifyCodexInventory.js";
 import { collectCodexSecrets, encryptionLevel } from "./encryptionState.js";
 
 /**
@@ -75,6 +91,33 @@ function formatDate(iso: string | null): string {
   } catch {
     return iso;
   }
+}
+
+/** Visually chapters the card into named sections (General / Classification /
+ *  Barebone / Enriched / Watched / Address Book / App Data / Blockchains
+ *  Supported) — the owner's own complaint about the pre-chaptered layout:
+ *  "so many fields, one under the other, it's easy to lose track." Purely
+ *  structural/typographic — no new data, no change to any existing row's
+ *  label, value, or `data-testid`. */
+function SectionHeader({ label, testId }: { label: string; testId: string }) {
+  return (
+    <div
+      data-testid={testId}
+      style={{
+        marginTop: "20px",
+        marginBottom: "6px",
+        paddingBottom: "4px",
+        borderBottom: "1px solid var(--codex-border)",
+        fontSize: "11px",
+        fontWeight: 700,
+        textTransform: "uppercase",
+        letterSpacing: "0.1em",
+        color: "var(--codex-text-dim)",
+      }}
+    >
+      {label}
+    </div>
+  );
 }
 
 function InfoRow({
@@ -124,12 +167,45 @@ export function CodexInfoCard({ className }: CodexInfoCardProps) {
     pureKeypairs,
     addressBook,
     watchList,
+    isLocked,
   } = useCodex();
 
-  const abOuronet = addressBook.filter(
-    (e: { type?: string }) => e.type === "ouronet" || !e.type,
-  ).length;
-  const abStoa = addressBook.filter((e: { type?: string }) => e.type === "stoa").length;
+  // `useCodex()` doesn't expose arweaveSeeds/foreignKeys/consumerSettings —
+  // read them directly off the full store, the same pattern
+  // CodexSettingsSection.tsx (one file up) already uses.
+  const store = useCodexStore();
+  const arweaveSeeds = store((s: CodexStoreState) => s.arweaveSeeds);
+  const foreignKeys = store((s: CodexStoreState) => s.foreignKeys);
+  const consumerSettings = store((s: CodexStoreState) => s.consumerSettings);
+
+  const breakdown = classifyCodexInventory({
+    kadenaSeeds,
+    arweaveSeeds,
+    foreignKeys,
+    pureKeypairs,
+    ouroAccounts,
+    addressBook,
+    watchList,
+    consumerSettings,
+  });
+
+  const { identity, ensureMasterSeedDictionaryBadge } = useCodexIdentity();
+  const masterSeedDictionaries = identity?.masterSeedDictionaries;
+
+  // Compute-and-cache the Koala/Chainweaver badges at most once per unlock:
+  // never while locked (no cached password to decrypt with), never again
+  // once the field is populated (cached — `ensureMasterSeedDictionaryBadge`
+  // itself also short-circuits, but gating the effect too avoids firing it
+  // redundantly on every render while waiting for the result).
+  useEffect(() => {
+    if (!isLocked && identity && masterSeedDictionaries === undefined) {
+      void ensureMasterSeedDictionaryBadge();
+    }
+  }, [isLocked, identity, masterSeedDictionaries]);
+
+  const masterSeedBadges = ["DALOS"];
+  if (masterSeedDictionaries?.koala) masterSeedBadges.push("Koala");
+  if (masterSeedDictionaries?.chainweaver) masterSeedBadges.push("Chainweaver");
 
   const secrets = collectCodexSecrets({
     kadenaSeeds,
@@ -169,6 +245,7 @@ export function CodexInfoCard({ className }: CodexInfoCardProps) {
         Codex Info
       </h3>
       <div>
+        <SectionHeader label="General" testId="info-section-general" />
         <InfoRow
           label="Codex Shape"
           value={formatCodexShapeVersionLabel(Codex_Shape_Version)}
@@ -199,36 +276,130 @@ export function CodexInfoCard({ className }: CodexInfoCardProps) {
           value={lastUpdatedDevice}
           testId="info-device"
         />
+        <SectionHeader label="Classification" testId="info-section-classification" />
         <InfoRow
-          label="Seeds"
-          value={String(kadenaSeeds.length)}
-          testId="info-seeds"
+          label="Classification"
+          value={breakdown.classification === "barebone" ? "Barebone" : "Enriched"}
+          testId="info-classification"
         />
         <InfoRow
-          label="Ouro Accounts"
-          value={String(ouroAccounts.length)}
-          testId="info-ouro"
+          label="Master Codex Seed"
+          value={masterSeedBadges.join(", ")}
+          testId="info-master-seed-badges"
+        />
+        <SectionHeader label="Barebone" testId="info-section-barebone" />
+        <InfoRow
+          label="Ouronet Account(s)"
+          value={String(breakdown.barebone.ouronetAccounts)}
+          testId="info-barebone-ouronet"
         />
         <InfoRow
-          label="Pure Keys"
-          value={String(pureKeypairs.length)}
-          testId="info-pure"
+          label="Chainweb Keys"
+          value={String(breakdown.barebone.chainwebKeys)}
+          testId="info-barebone-chainweb-keys"
         />
+        <InfoRow
+          label="Arweave Accounts"
+          value={String(breakdown.barebone.arweaveAccounts)}
+          testId="info-barebone-arweave"
+        />
+        {breakdown.barebone.structuralPureKeys > 0 && (
+          <InfoRow
+            label="Structural Pure Keys"
+            value={String(breakdown.barebone.structuralPureKeys)}
+            testId="info-barebone-pure-keys"
+          />
+        )}
+        <SectionHeader label="Enriched" testId="info-section-enriched" />
+        {breakdown.classification === "barebone" ? (
+          <InfoRow
+            label="Enriched"
+            value="Nothing extra"
+            testId="info-enriched-empty"
+          />
+        ) : (
+          <>
+            <InfoRow
+              label="Ouronet Accounts (extra)"
+              value={String(breakdown.enriched.ouronetAccountsOwnedExtra)}
+              testId="info-enriched-ouronet-extra"
+            />
+            <InfoRow
+              label="Observational Ouronet Accounts"
+              value={String(breakdown.enriched.ouronetAccountsObservational)}
+              testId="info-enriched-ouronet-observational"
+            />
+            <InfoRow
+              label="Chainweb Seeds (extra)"
+              value={String(breakdown.enriched.chainwebSeedsExtra)}
+              testId="info-enriched-chainweb-seeds"
+            />
+            <InfoRow
+              label="Arweave Seeds (extra)"
+              value={String(breakdown.enriched.arweaveSeedsExtra)}
+              testId="info-enriched-arweave-seeds"
+            />
+            <InfoRow
+              label="Seed-based Chainweb Keys (extra)"
+              value={String(breakdown.enriched.seedBasedChainwebKeysExtra)}
+              testId="info-enriched-chainweb-keys"
+            />
+            <InfoRow
+              label="Pure Chainweb Keys"
+              value={String(breakdown.enriched.pureChainwebKeysExtra)}
+              testId="info-enriched-pure-keys"
+            />
+            <InfoRow
+              label="Arweave Accounts (extra)"
+              value={String(breakdown.enriched.arweaveAccountsExtra)}
+              testId="info-enriched-arweave-accounts"
+            />
+          </>
+        )}
+        <SectionHeader label="Watched" testId="info-section-watched" />
+        <InfoRow
+          label="Watched Ouronet"
+          value={String(breakdown.watched.ouronet)}
+          testId="info-watched-ouronet"
+        />
+        <InfoRow
+          label="Watched Chainweb"
+          value={String(breakdown.watched.chainweb)}
+          testId="info-watched-chainweb"
+        />
+        <InfoRow
+          label="Watched Arweave"
+          value={String(breakdown.watched.arweave)}
+          testId="info-watched-arweave"
+        />
+        <SectionHeader label="Address Book" testId="info-section-address-book" />
         <InfoRow
           label="AddressBook Ouronet Accounts"
-          value={String(abOuronet)}
+          value={String(breakdown.addressBook.ouronet)}
           testId="info-ab-ouronet"
         />
         <InfoRow
-          label="AddressBook Stoa Accounts"
-          value={String(abStoa)}
-          testId="info-ab-stoa"
+          label="AddressBook Stoic Tags"
+          value={String(breakdown.addressBook.stoicTags)}
+          testId="info-ab-stoic-tags"
         />
         <InfoRow
-          label="Watched Stoa"
-          value={String(watchList.length)}
-          testId="info-watch"
+          label="AddressBook Chainweb Accounts"
+          value={String(breakdown.addressBook.chainweb)}
+          testId="info-ab-chainweb"
         />
+        <InfoRow
+          label="AddressBook Arweave Accounts"
+          value={String(breakdown.addressBook.arweave)}
+          testId="info-ab-arweave"
+        />
+        <SectionHeader label="App Data" testId="info-section-app-data" />
+        <InfoRow
+          label="App Data"
+          value={`${breakdown.appData.count} Apps data stored`}
+          testId="info-app-data"
+        />
+        <SectionHeader label="Blockchains Supported" testId="info-section-blockchains" />
         <InfoRow
           label="Blockchains Supported"
           value={String(BLOCKCHAINS_SUPPORTED.length)}

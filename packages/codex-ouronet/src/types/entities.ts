@@ -752,6 +752,25 @@ export interface ICodexIdentity {
    *  Empty string for codices created outside Mnemosyne (e.g. via OuronetUI
    *  directly). Stored for audit; not used for authorization. */
   createdBy?: string;
+
+  /** Whether the Master Codex Seed's words are ALSO valid under the legacy
+   *  Koala and/or Chainweaver word-list/checksum schemes (docs/work/
+   *  codex-info-barebone-enriched). DALOS is not tracked here — every master
+   *  seed is DALOS-type today, by construction.
+   *
+   *  Computed once, cached: `undefined` until `ensureMasterSeedDictionaryBadge()`
+   *  has run — at kickstart time, or lazily on first unlock thereafter for a
+   *  codex created before this field existed. `null` when `codexIdSeed.mode
+   *  !== "words"`: the stored `encryptedSeedWords` payload is then a
+   *  JSON-wrapped non-word value (see `codex-identity/encryption.ts`'s
+   *  `seedWordsPayload`), and the dictionary question does not apply.
+   *
+   *  This is metadata ABOUT the identity (derived from its plaintext, never
+   *  itself cryptographic material), so populating it on an existing identity
+   *  does not violate the "IMMUTABLE once set" note on
+   *  `CodexStoreState.codexIdentity` above — the encrypted/derived fields
+   *  never change, only this descriptive badge is added. */
+  masterSeedDictionaries?: { koala: boolean; chainweaver: boolean } | null;
 }
 
 /**
