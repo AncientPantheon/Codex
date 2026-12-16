@@ -58,9 +58,25 @@ The four internal member packages (`codex-core`, `codex-ui`, `codex-ouronet`, `c
 
 ## Status
 
-Version `1.12.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
+Version `1.13.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
 
 ## Version history
+
+**v1.13.0** — Barebone vs Enriched codex classification. Adds
+`classifyCodexInventory()` (`codex-ouronet`), a shared breakdown of a codex's
+holdings into Barebone (what `kickstartCodex` always produces) vs Enriched
+(anything added since), plus Watched/Address-Book/App-Data counts, and
+rewrites `CodexInfoCard` to render it chaptered into labelled sections
+instead of one long list. Adds a cached Master Codex Seed dictionary badge
+(DALOS/Koala/Chainweaver), computed lazily on first unlock. `CodexInfoPanel`
+(`codex-ui`) gets a narrower, standalone fix for the same
+observational-account-blending bug, since it cannot import the
+ouronet-specific classifier across the package boundary. Three defects found
+and fixed during review (a stale-password TTL bypass, a reset-race TOCTOU,
+and an unguarded decrypt in the new badge action) plus one found via live
+verification (every freshly-kickstarted codex misreported as "Enriched"
+because of the engine's own always-empty bookkeeping seed). No breaking
+changes.
 
 **v1.12.0** — Changing the codex password reported nothing, then dead-ended. Three defects on one flow. (1) "Submitting…" with nothing happening was never a hang: a change re-derives every secret twice (decrypt old, encrypt new), each a PBKDF2-SHA512/600k derivation — ~105 fields on a real codex, so minutes of motionless screen. The card always passed a progress reporter; the seam called `changeCodexPassword` with two arguments and dropped it, and `rekeyCodex` took no progress parameter. Both now thread it and the card renders a determinate bar with a FIXED total, so it cannot re-scale mid-flight and read as a stall. (2) The skipped-secret message was FALSE where it mattered: it claimed signing would fail for `arweaveSeeds[].wordsSecret`, a field read only by the backup inventory and the "View Seed" display — no signing path touches it, and every Arweave key derives from `secret`, which rekeys fine. It now states the real per-field consequence via a `describeSecretConsequence` classifier whose `affectsSigning` is three-valued (`"unknown"` is not a disguised `false`), with a drift guard failing the build on an unclassified secret field. (3) There was no recovery, only "contact support". Now the NEW password is tried automatically against every skipped field and a field it opens is repaired in passing and reported on the SUCCESS path (such a change has nothing skipped, so there is no error to throw); a candidate password can be entered in place, routed to the existing `resealStaleSecrets`, where a wrong candidate changes nothing; and an unrecoverable OPTIONAL field can be dropped with the cost stated, never automatically. `wordsSecret` is not regenerable — words → bitstring is one-way — so the UI says so rather than implying a seed can rebuild it, and dropping refuses key material by both the classifier and the type system. Also: the password show/hide toggles render an eye icon instead of the words, with the `aria-label` seam unchanged.
 
@@ -238,8 +254,8 @@ release).
 | Member package | Version |
 | --- | --- |
 | `@ancientpantheon/codex-core` | `0.7.0` |
-| `@ancientpantheon/codex-ui` | `0.14.0` |
-| `@ancientpantheon/codex-ouronet` | `1.5.0` |
+| `@ancientpantheon/codex-ui` | `0.15.0` |
+| `@ancientpantheon/codex-ouronet` | `1.6.0` |
 | `@ancientpantheon/codex-arweave` | `0.9.3` |
 | `@ancientpantheon/arweave-core` | `0.5.0` |
 <!-- END member-versions -->

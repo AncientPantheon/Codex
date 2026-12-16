@@ -2,6 +2,41 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.13.0 — 2026-12-16
+
+**MINOR — a codex's account inventory had no way to ask "is this Barebone or
+has it been Enriched?", and three real bugs hid inside building that answer.**
+
+Adds `classifyCodexInventory()` (`codex-ouronet`): a single shared breakdown
+of a codex's current holdings into Barebone (the fixed account set
+`kickstartCodex` always produces) vs Enriched (anything added since), plus
+Watched/Address-Book/App-Data counts. `CodexInfoCard` is rewritten to render
+the full breakdown, chaptered into labelled sections (General/Classification/
+Barebone/Enriched/Watched/Address Book/App Data/Blockchains Supported)
+instead of one undifferentiated list. A cached Master Codex Seed dictionary
+badge (DALOS/Koala/Chainweaver) is computed lazily on first unlock via a new
+`ensureMasterSeedDictionaryBadge` action. `CodexInfoPanel` (`codex-ui`'s
+chain-generic panel) gets a narrower, standalone fix for the same
+observational-account-blending bug it already had, since it cannot import
+the ouronet-specific classifier across the package boundary.
+
+Three real defects were found and fixed during review, before anything
+shipped: the new dictionary-badge action decrypted the Master Codex Seed
+using a stale, past-expiry cached password — the one decrypt path in the
+store that didn't re-check the TTL every other decrypt site enforces; the
+same action had no TOCTOU guard, so a `resetCodex()` racing the decrypt could
+resurrect a corrupted, partial `codexIdentity` after an explicit reset; and
+`smartDecrypt` was called unguarded, contradicting the action's own
+documented "never throws" contract.
+
+A fourth defect was found only by driving the real app: every codex built
+through `kickstartCodex` showed "Enriched" immediately, even with nothing
+added — the engine's own always-created, always-empty "fresh-dalos backing
+seed" was being counted as user enrichment. Fixed: a non-prime seed now only
+counts as "extra" once it actually holds material.
+
+No breaking changes.
+
 ## 1.12.0 — 2026-12-15
 
 **MINOR — changing the codex password reported nothing, then dead-ended.**
