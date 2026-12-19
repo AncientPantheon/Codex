@@ -110,6 +110,21 @@ const cryptoShim = resolve(__dirname, "crypto.shim.ts").replace(/\\/g, "/");
 // externalizes `stream` to an empty stub, so the named bindings are missing.
 const streamShim = resolve(__dirname, "stream.shim.ts").replace(/\\/g, "/");
 
+// `@stoachain/kadena-stoic-legacy`'s `/client`, `/cryptography-utils`,
+// `/hd-wallet`, and `/hd-wallet/chainweaver` subpaths are pure re-export
+// AGGREGATORS (on BOTH their ESM and their CJS build) over ~10+ further small
+// files each. Neither Vite's dependency pre-bundler NOR a plain redirect onto
+// the `.cjs` sibling (as `stoachainCjsInterop` above does for normal,
+// non-prebundled resolution) can get a NAMED import through that aggregation
+// alive — every variant tried instead fails at runtime with "does not provide
+// an export named ...", rendering a completely BLANK PAGE. Full investigation
+// (three disproven attempts + the working fourth) is in
+// `stoachain-shims/README.md` and `stoachain-shims/generate.mjs`'s own header.
+// Redirecting these four subpaths onto generated shims — each a tiny,
+// genuinely-ESM module whose own bundling never treats the aggregator as the
+// literal entry point — sidesteps it entirely.
+const stoachainShims = resolve(__dirname, "stoachain-shims").replace(/\\/g, "/");
+
 // The "Codex version" surfaced in the header = the flagship @ancientpantheon/
 // codex-ouronet package version, read at build time so it auto-syncs with the
 // package bump (no hand-maintained constant to drift).
@@ -174,6 +189,13 @@ export default defineConfig({
       // Supply `PassThrough`/`Transform` for arbundles' web build (Node upload path).
       { find: /^stream$/, replacement: streamShim },
       { find: /^node:stream$/, replacement: streamShim },
+      // `@stoachain/kadena-stoic-legacy` aggregator subpaths — see stoachainShims
+      // above + stoachain-shims/README.md. Each regex is exactly anchored so
+      // `/hd-wallet` does not also swallow `/hd-wallet/chainweaver`.
+      { find: /^@stoachain\/kadena-stoic-legacy\/client$/, replacement: `${stoachainShims}/kadena-client.js` },
+      { find: /^@stoachain\/kadena-stoic-legacy\/cryptography-utils$/, replacement: `${stoachainShims}/cryptography-utils.js` },
+      { find: /^@stoachain\/kadena-stoic-legacy\/hd-wallet\/chainweaver$/, replacement: `${stoachainShims}/hd-wallet-chainweaver.js` },
+      { find: /^@stoachain\/kadena-stoic-legacy\/hd-wallet$/, replacement: `${stoachainShims}/hd-wallet.js` },
       ...alias,
     ],
   },
