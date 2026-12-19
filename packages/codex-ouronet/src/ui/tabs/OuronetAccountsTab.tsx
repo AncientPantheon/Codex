@@ -38,6 +38,7 @@ import {
   Tag,
   Unlink,
   Landmark,
+  ShieldAlert,
   PlusCircle,
   Atom,
   Check,
@@ -48,6 +49,15 @@ import {
   Link2,
   Star,
 } from "lucide-react";
+import { readCustody, planCustodyChange, collectKeysetRefNames } from "../../guards/masterCustody.js";
+import { CUSTODY_TAG_LABEL, CUSTODY_TAG_COLOR, CUSTODY_STATE_COPY,
+         OPEN_TO_ANYONE_WARNING, CUSTODY_DISCLAIMER } from "../../guards/custodyCopy.js";
+// Same import this package's own `zbom/cfm/inputs.tsx` already uses for its
+// "use existing keyset-ref" tab — codex-ouronet depends on `@ouronet/ouronet-core`
+// directly, so there is no cross-package-boundary reason to go through the
+// `zbom/describeKeyset.js` re-export (that exists for codex-arweave, which has
+// no such dependency at all).
+import { describeKeyset } from "@ouronet/ouronet-core/interactions/guardFunctions";
 
 import { useOuroAccounts } from "../../hooks/index.js";
 import { useStoaChainSeeds } from "../../hooks/index.js";
@@ -857,6 +867,84 @@ function AccountRow({
     setRenaming(false);
   };
   const stoicTag = account.stoicTag;
+  /**
+   * WHO CONTROLS THIS ACCOUNT — read from the guard already hydrated above, not from a new
+   * chain field.
+   *
+   * There is no `master-custody` column on `URC_0027`'s row and there does not need to be: the
+   * account's own guard is already read back and resolved (`guard:` a hundred lines up), and
+   * custody is a PROPERTY of that guard rather than a separate fact about the account. Deriving
+   * it keeps the tag honest the instant a rotation lands, where a server-side flag would be one
+   * more thing that can disagree with the chain.
+   *
+   * `readCustody` is given no ref resolver here deliberately: a keyset-REF guard therefore reads
+   * `"unknown"` rather than being assumed clean, and the tag says so in those words. Resolving
+   * it needs a chain read per account, which belongs in the expanded view, not in a list row.
+   */
+  const custody = readCustody(account.guard);
+  /**
+   * THE EXPANDED VIEW'S OWN READING — resolver-backed, unlike `custody` above, and the one the
+   * Guard-section button actually acts on (the row badge above only ever reads `custody`).
+   *
+   * CAN THE CHANGE EVEN BE EXPRESSED? Computed here, not on click, so the SCREEN can be honest
+   * instead of a dialog saying no. `needs-composite` is the threshold and keyset-ref case the
+   * owner asked about: appending a key to a `4-of-7` makes it satisfiable by NOBODY (the
+   * predicate body asserts `(= total 7)`), and rewriting the predicate to `keys-any` instead
+   * would demolish a four-signature threshold down to one. Both are one-way and neither is
+   * chosen on the user's behalf, so where the button would be, the reason goes instead.
+   *
+   * ────────────────────────────────────────────────────────────────────────────────────────
+   * This closes the gap the comment above `custody` names: "[resolving a ref] needs a chain
+   * read per account, which belongs in the expanded view, not in a list row." `resolvedKeysets`
+   * only ever gets populated by the effect below, which is itself gated on `expanded` — so a
+   * collapsed row's `resolveCustodyRef` always answers `null` for every name, which is exactly
+   * the same answer `custody`'s own (resolver-less) call gets. The two readings therefore agree
+   * everywhere EXCEPT on an expanded row whose guard contains a keyset-ref that has since
+   * resolved, which is the one case this exists to fix — e.g. the owner's own screenshot
+   * account, `CustodiansVault`, guarded by `keyset-ref (ouronet-ns.dh_sc_custodians-keyset)`.
+   */
+  const [resolvedKeysets, setResolvedKeysets] =
+    useState<Record<string, { keys: readonly string[]; pred: string }>>({});
+  useEffect(() => {
+    if (!expanded || !account.guard) return;
+    const names = collectKeysetRefNames(account.guard).filter((n) => !(n in resolvedKeysets));
+    if (names.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      names.map(async (name) => {
+        try {
+          const described = await describeKeyset(name);
+          return [name, { keys: described.keys, pred: described.pred }] as const;
+        } catch {
+          // A FAILED READ CONTRIBUTES NOTHING — never cached as an empty key list. The name
+          // stays absent from `resolvedKeysets`, so `resolveCustodyRef` keeps answering `null`
+          // for it and the guard stays "unknown", never degrading to "none" or "held".
+          return [name, null] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      setResolvedKeysets((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [name, value] of entries) {
+          if (value !== null) { next[name] = value; changed = true; }
+        }
+        return changed ? next : prev;
+      });
+    });
+    return () => { cancelled = true; };
+    // `resolvedKeysets` is read (for the filter) but deliberately not a dependency: including it
+    // would re-run this effect on every resolution, which the `names.length === 0` guard above
+    // already makes a harmless no-op, but omitting it is clearer about what actually retriggers
+    // the read — expansion, or the guard itself changing after a rotation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded, account.guard]);
+  const resolveCustodyRef = (name: string) => resolvedKeysets[name] ?? null;
+  const expandedCustody = readCustody(account.guard, resolveCustodyRef);
+  const expandedCustodyPlan = expandedCustody.state === "unknown"
+    ? null
+    : planCustodyChange(account.guard, expandedCustody.state === "held" ? "remove" : "add", resolveCustodyRef);
   const isStandard = !account.isSmart;
   const originCurve = detectOriginCurve(account);
   const isApollo = originCurve === "apollo";
@@ -1030,6 +1118,35 @@ function AccountRow({
               </span>
             ))}
             {stoicTag && <StoicTagPillar tag={stoicTag} />}
+            {/* CUSTODY — a CHAIN-SHAPE fact, so it sits with StoicTag / Standard-Smart / APOLLO
+                rather than with the identity badges above. Only two of the four states earn a
+                badge: `held` is the thing a user must be able to see at a glance, and
+                `openToAnyone` is strictly more urgent than any of it. `co-signer` and `none` are
+                reported in the expanded Guard section instead — a badge on every row for "normal"
+                is a badge nobody reads, and `unknown` on a list row would fire on every
+                keyset-ref account purely because a list does not resolve refs. */}
+            {custody.openToAnyone ? (
+              compact ? (
+                <IconBadge icon={<ShieldAlert size={11} />} bg="#ef444420" color="#ef4444"
+                  label={OPEN_TO_ANYONE_WARNING} testId="open-to-anyone-badge" />
+              ) : (
+                <span data-testid="open-to-anyone-badge" title={OPEN_TO_ANYONE_WARNING}
+                  style={pillStyle("#ef444420", "#ef4444", "#ef4444")}>
+                  ⚠ open to anyone
+                </span>
+              )
+            ) : custody.state === "held" ? (
+              compact ? (
+                <IconBadge icon={<ShieldAlert size={11} />} bg={CUSTODY_TAG_COLOR + "20"}
+                  color={CUSTODY_TAG_COLOR} label={CUSTODY_STATE_COPY.held}
+                  testId="custody-badge" />
+              ) : (
+                <span data-testid="custody-badge" title={CUSTODY_STATE_COPY.held}
+                  style={pillStyle(CUSTODY_TAG_COLOR + "20", CUSTODY_TAG_COLOR)}>
+                  {CUSTODY_TAG_LABEL}
+                </span>
+              )
+            ) : null}
             {compact ? (
               <IconBadge
                 icon={isStandard ? <User size={11} /> : <Sparkles size={11} />}
@@ -1196,6 +1313,62 @@ function AccountRow({
                 <span style={sectionLabel}>Guard</span><div style={{ flex: 1 }} />
                 <PreZbomHint entrypoint="TS01-C1.DALOS|C_RotateGuard" values={withPatron}>
                   <GoldenBtn icon={<Shield style={{ width: 14, height: 14 }} />} label="Rotate Guard" onClick={() => setActiveOpId("rotate-guard")} />
+                </PreZbomHint>
+                {/* CUSTODY — "another button in the guard category", per the owner, and the LABEL
+                    IS THE STATE: an account that has custody offers Remove, one that does not
+                    offers Add. Hidden entirely when the guard could not be read, because neither
+                    verb is honest then — `unknown` is not `none`, and offering "Add" on an
+                    account that may already have it would be a guess acted on by a user.
+
+                    Both directions go through the SAME entrypoint this sits beside
+                    (`C_RotateGuard`), because that is all custody is: a guard rotation. The
+                    planner computes the keyset; the rotate papyrus signs it. */}
+                {/* RESOLVER-BACKED, unlike the row badge above — see `expandedCustody`'s own
+                    doc comment. This is what lets a keyset-ref-guarded account (the owner's own
+                    `CustodiansVault` screenshot) show a real Add/Remove button here instead of
+                    being permanently "control state unreadable". */}
+                <PreZbomHint entrypoint="TS01-C1.DALOS|C_RotateGuard" values={withPatron}>
+                  {expandedCustody.state === "unknown" ? (
+                    <span data-testid="custody-unreadable" title={CUSTODY_STATE_COPY.unknown}
+                      style={{ fontSize: 10, color: "#a1a1aa" }}>
+                      control state unreadable
+                    </span>
+                  ) : expandedCustodyPlan?.kind === "keyset" ? (
+                    <GoldenBtn
+                      icon={<ShieldAlert style={{ width: 14, height: 14 }} />}
+                      label={expandedCustody.state === "held"
+                        ? "Remove Ouronet Master Custody" : "Add Ouronet Master Custody"}
+                      onClick={() => setActiveOpId(expandedCustody.state === "held"
+                        ? "custody-remove" : "custody-add")}
+                    />
+                  ) : expandedCustodyPlan?.kind === "composite" ? (
+                    /* ADD-only — planCustodyChange never returns "composite" for "remove" (see
+                       masterCustody.ts). The 2026-12-19 u:-admission ruling unblocked exactly
+                       this: a keyset-ref or threshold account can now gain custody via
+                       `U|G.UEV_GuardOfAny`, preserving its own guard untouched as one branch. */
+                    <GoldenBtn
+                      icon={<ShieldAlert style={{ width: 14, height: 14 }} />}
+                      label="Add Ouronet Master Custody"
+                      onClick={() => setActiveOpId("custody-add")}
+                    />
+                  ) : expandedCustodyPlan?.kind === "keyset-ref" ? (
+                    /* REMOVE-only (restoring a keyset-ref original branch out of a composite
+                       grant) — the plan is known and correct, but execution for THIS specific
+                       shape (current on-chain guard already a `u:` composite) is not yet wired;
+                       see docs/work/ouronet-master-custody/plan.md T6's own scope note. Honest,
+                       not a dead button: tells the user exactly what still works. */
+                    <span data-testid="custody-blocked" title={expandedCustodyPlan.note}
+                      style={{ fontSize: 10, color: "#f59e0b", maxWidth: 260 }}>
+                      custody can be removed, but not automatically yet — use Rotate Guard
+                    </span>
+                  ) : (
+                    <span data-testid="custody-blocked"
+                      title={expandedCustodyPlan && "reason" in expandedCustodyPlan ? expandedCustodyPlan.reason : ""}
+                      style={{ fontSize: 10, color: "#f59e0b", maxWidth: 260 }}>
+                      {expandedCustody.state === "held" ? "custody cannot be removed automatically"
+                                                         : "custody needs a composite guard here"}
+                    </span>
+                  )}
                 </PreZbomHint>
               </div>
               <GuardTree guard={account.guard} identifyKeySource={(k) => identifyKeySource(k, seeds, pureKeypairs)} />
@@ -1405,6 +1578,43 @@ function AccountRow({
       )}
       {activeOpId === "rotate-guard" && (
         <RotateGuardModal open onClose={() => setActiveOpId(null)} account={account} accounts={accounts} kadenaSeeds={seeds} stoaChainAccounts={stoaChainAccounts} />
+      )}
+      {/* ONLY REACHABLE WHEN THE PLAN IS A KEYSET — the button is not rendered otherwise, and
+          this re-checks rather than trusting that, because `account.guard` can be re-hydrated
+          between render and click. */}
+      {(activeOpId === "custody-add" || activeOpId === "custody-remove")
+        && expandedCustodyPlan?.kind === "keyset" && (
+        <RotateGuardModal
+          open onClose={() => setActiveOpId(null)} account={account} accounts={accounts}
+          kadenaSeeds={seeds} stoaChainAccounts={stoaChainAccounts}
+          initialGuard={{ keys: expandedCustodyPlan.keys, pred: expandedCustodyPlan.pred }}
+          intent={activeOpId === "custody-add"
+            ? { title: "You are about to grant Ouronet Master Admin custody",
+                lines: CUSTODY_DISCLAIMER }
+            : { title: "You are about to revoke Ouronet Master Admin custody",
+                lines: [
+                  "The Ouronet Master Admin key will be removed from this account's guard. After "
+                  + "this it will no longer be able to sign anything here.",
+                  expandedCustodyPlan.note,
+                  "Your own key keeps working throughout — this rotation is signed by you and "
+                  + "needs no one else's approval.",
+                ] }}
+        />
+      )}
+      {/* ONLY REACHABLE WHEN THE PLAN IS A COMPOSITE — same re-check discipline as the keyset
+          mount above. ADD-only (see the button block's own comment: planCustodyChange never
+          returns "composite" for "remove"), so there is no revoke `intent` branch here. */}
+      {activeOpId === "custody-add" && expandedCustodyPlan?.kind === "composite" && (
+        <RotateGuardModal
+          open onClose={() => setActiveOpId(null)} account={account} accounts={accounts}
+          kadenaSeeds={seeds} stoaChainAccounts={stoaChainAccounts}
+          initialComposite={{
+            members: expandedCustodyPlan.members,
+            combinator: expandedCustodyPlan.combinator,
+          }}
+          intent={{ title: "You are about to grant Ouronet Master Admin custody",
+            lines: [...CUSTODY_DISCLAIMER, expandedCustodyPlan.note] }}
+        />
       )}
       {activeOpId === "release-stoic-tag" && (
         <ReleaseStoicTagModal open onClose={() => setActiveOpId(null)} account={account} accounts={accounts} kadenaSeeds={seeds} stoaChainAccounts={stoaChainAccounts} />

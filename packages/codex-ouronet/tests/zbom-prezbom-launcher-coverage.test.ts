@@ -11,7 +11,7 @@
  * "covered" by SOME region, which a coverage-only check can't distinguish
  * from correct).
  *
- * Inventories the 16 known "open" call-sites (the state setter that mounts a
+ * Inventories the 18 known "open" call-sites (the state setter that mounts a
  * ZBOM modal, excluding the `(null)` close calls and `useState` declarations)
  * across the four launcher files, and asserts each one's source position
  * falls inside a `<PreZbomHint>...</PreZbomHint>` region carrying EXACTLY
@@ -39,9 +39,9 @@ const FILES = {
   stoa: resolve(SRC, "ui/tabs/StoaAccountsTab.tsx"),
 };
 
-/** The 16 known "open" call-site patterns (NOT the `(null)`/`(false)` close
+/** The 18 known "open" call-site patterns (NOT the `(null)`/`(false)` close
  *  calls, NOT the `useState` declarations), each paired with the EXACT
- *  entrypoint key(s) its enclosing `<PreZbomHint>` must carry. A 17th
+ *  entrypoint key(s) its enclosing `<PreZbomHint>` must carry. A 19th
  *  launcher, or a swapped pairing between two existing ones, fails via the
  *  assertions below, not silently. The 5 `stoa` entries are the DESKTOP
  *  button instances only — `StoaAccountsTab.tsx`'s separate mobile-only
@@ -54,6 +54,16 @@ const FILES = {
 const EXPECTED_OPEN_CALLS: Array<{ file: keyof typeof FILES; needle: string; expectedEntrypoints: string[] }> = [
   { file: "accounts", needle: 'setActiveOpId("rotate-payment-key")', expectedEntrypoints: ["TS01-C1.DALOS|C_RotateStoa"] },
   { file: "accounts", needle: 'setActiveOpId("rotate-guard")', expectedEntrypoints: ["TS01-C1.DALOS|C_RotateGuard"] },
+  /* OURONET MASTER ADMIN CUSTODY — ONE button with two labels, so ONE launcher and two op ids.
+     Both go through `C_RotateGuard`, because custody IS a guard rotation: granting is "your keys
+     plus the admin key, keys-any", revoking is "your keys without it". The hint therefore names
+     the same entrypoint as the Rotate Guard button it sits beside. Added 2026-12-18. */
+  { file: "accounts", needle: 'setActiveOpId(expandedCustody.state === "held"', expectedEntrypoints: ["TS01-C1.DALOS|C_RotateGuard"] },
+  /* The composite-grant path the 2026-12-18/19 u:-admission ruling unblocked (keyset-ref and
+     threshold "add") is its own launcher, ADD-only (`planCustodyChange` never returns
+     `"composite"` for "remove" — see `masterCustody.ts`), hence the fixed op id rather than the
+     ternary the plain-keyset button above uses. Added 2026-12-19. */
+  { file: "accounts", needle: 'setActiveOpId("custody-add")', expectedEntrypoints: ["TS01-C1.DALOS|C_RotateGuard"] },
   { file: "accounts", needle: 'setActiveOpId("release-stoic-tag")', expectedEntrypoints: ["TS01-C4.CODEX|C_ReleaseStoicTag"] },
   { file: "accounts", needle: 'setActiveOpId("register-stoic-tag")', expectedEntrypoints: ["TS01-C4.CODEX|C_RegisterStoicTag"] },
   { file: "accounts", needle: 'setActiveOpId("rotate-sovereign")', expectedEntrypoints: ["TS01-C1.DALOS|C_RotateSovereign"] },
@@ -201,7 +211,7 @@ function extractEntrypointValues(openTagText: string): string[] {
 }
 
 describe("Pre-ZBOM tooltip launcher coverage", () => {
-  it("inventories exactly the 15 known open-call sites (a 16th fails here, not silently)", () => {
+  it("inventories exactly the 18 known open-call sites (a 19th fails here, not silently)", () => {
     const sources = {
       accounts: readFileSync(FILES.accounts, "utf8"),
       single: readFileSync(FILES.single, "utf8"),
@@ -256,7 +266,7 @@ describe("Pre-ZBOM tooltip launcher coverage", () => {
     }
   });
 
-  it("no OPEN call outside the known 15 exists unwrapped (a naked new launcher fails here)", () => {
+  it("no OPEN call outside the known 18 exists unwrapped (a naked new launcher fails here)", () => {
     // A close call's argument is always `null` (setActiveOpId/setActiveModal)
     // or `false` (setLinkOpen) — this only scans for the SETTER NAME followed
     // by a non-null/non-false argument, i.e. genuine "open" calls, and

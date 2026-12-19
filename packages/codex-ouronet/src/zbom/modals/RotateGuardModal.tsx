@@ -37,7 +37,7 @@ import { useEligiblePatronAccount } from "../patron/useEligiblePatronAccount.js"
 import { toast } from "sonner";
 import { txPending } from "../toast/toastManager.js";
 import { getIgnisBalance, getStoaChainAccountGuard } from "../debouncer/monitoredReads.js";
-import { rotateGuard } from "@ouronet/ouronet-core/interactions/guardFunctions";
+import { rotateGuard, type RotateGuardCompositeMember } from "@ouronet/ouronet-core/interactions/guardFunctions";
 import { getRotateGuardInfoLive as getRotateGuardInfo } from "../ouroSelectorReads.js";
 import { analyzeGuard, buildCodexPubSet, selectCapsSigningKey } from "@stoachain/stoa-core/guard";
 import { collectGuardSigners } from "../execute/rotateOps.js";
@@ -68,12 +68,54 @@ interface Props {
   open: boolean; onClose: () => void;
   account: IOuroAccount; accounts: IOuroAccount[];
   kadenaSeeds: IStoaChainSeed[]; stoaChainAccounts: IStoaChainWallet[];
+  /**
+   * A PRE-COMPOSED NEW GUARD, for a caller that already knows what the rotation should be.
+   *
+   * ────────────────────────────────────────────────────────────────────────────────────────
+   * Added for Ouronet Master Admin custody, which is a guard rotation and nothing else: grant
+   * is "your keys plus the admin key, keys-any", revoke is "your keys without it". Giving that
+   * its own modal would mean a SECOND implementation of patron selection, guard-key resolution,
+   * codex unlocking and — the one that matters — the `safe` flag, which is the only thing
+   * standing between a user and an account rotated to a guard nobody can satisfy.
+   *
+   * So the caller computes the keyset (`planCustodyChange`) and this screen does what it always
+   * does. The user still sees the full guard editor pre-filled, can still change it, and still
+   * signs it themselves. Prefilling is not deciding for them; it is not making them retype
+   * their own keys from a hex string.
+   */
+  initialGuard?: { keys: string[]; pred: string } | null;
+  /**
+   * A PRE-COMPOSED COMPOSITE GUARD — Ouronet Master Admin custody granted on a keyset-ref or
+   * threshold account (the 2026-12-19 `u:`-admission ruling; see `masterCustody.ts`'s module
+   * header), where `initialGuard`'s plain `{keys, pred}` cannot express the result at all: the
+   * new guard is `(ouronet-ns.U|G.UEV_GuardOfAny|UEV_GuardOfAll [member, member])`, constructed
+   * ON CHAIN, never as a resolved value.
+   *
+   * UNLIKE `initialGuard`, this is NOT user-editable — there is no sensible "edit the keys" UI
+   * for two opaque, structurally-fixed branches, so Zone 2 renders a plain read-only summary
+   * instead of `GuardEntryInput` when this is set. `guardValid` is unconditionally true (nothing
+   * further for the user to compose) and no `newGuardAnalysis`/extra signers are collected for
+   * it: the non-admin branch is, for a GRANT, byte-identical to the account's own CURRENT guard
+   * (that is the whole point — preserved exactly), so whatever already satisfies
+   * `accountAnalysis` already satisfies that branch of the composite too, which is all
+   * `UEV_GuardOfAny` needs. ADD-only today — see `OuronetAccountsTab.tsx`'s custody wiring.
+   */
+  initialComposite?: { members: RotateGuardCompositeMember[]; combinator: "any" | "all" } | null;
+  /** An explanatory banner above the editor — the custody disclaimer, for that caller. */
+  intent?: { title: string; lines: readonly string[] } | null;
+}
+
+function compositeMemberSummary(m: RotateGuardCompositeMember): string {
+  return m.kind === "keyset-ref"
+    ? `Named keyset — ${m.ref}`
+    : `${m.pred} over ${m.keys.length} key(s)`;
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export default function RotateGuardModal({
   open, onClose, account, accounts, kadenaSeeds, stoaChainAccounts,
+  initialGuard = null, initialComposite = null, intent = null,
 }: Props) {
   const getStoaChainKeyPairsByPublicKey = useGetKeypair();
   const ensureCodexUnlocked = useEnsureCodexUnlocked();
@@ -91,7 +133,12 @@ export default function RotateGuardModal({
   const [loadingInfo, setLoadingInfo] = useState(false);
 
   // ── Input state ──
-  const [guardValue,    setGuardValue]    = useState<GuardChangeValue>(null);
+  const [guardValue,    setGuardValue]    = useState<GuardChangeValue>(
+    /* SEEDED, NOT LOCKED. `null` means "the user has not composed a guard yet" and gates the
+       submit button, so a prefilled caller would otherwise have to click through the editor to
+       re-enter a value it already computed. */
+    initialGuard ? { mode: "define", keys: initialGuard.keys, pred: initialGuard.pred } : null,
+  );
   const [guardMode,     setGuardMode]     = useState<GuardInputMode>("define");
   const [existingSafe,  setExistingSafe]  = useState(false);
 
@@ -176,7 +223,38 @@ export default function RotateGuardModal({
   const guardDefinePred = guardValue?.mode === "define" ? guardValue.pred : "keys-all";
   const guardExistingRef  = guardValue?.mode === "existing" ? guardValue.keysetRef : "";
 
-  const guardValid = guardValue !== null;
+  /* A composite plan arrives already fully composed — there is nothing left for the user to
+     enter, unlike `guardValue`, which starts `null` until the editor produces something. */
+  const guardValid = initialComposite !== null || guardValue !== null;
+
+  /**
+   * FOUND DURING ADVERSARIAL REVIEW (CONFIRMED HIGH): `initialComposite`'s inline `"keyset"`
+   * member (a threshold/plain-keyset original branch, as opposed to a `"keyset-ref"` member,
+   * which re-resolves fresh on-chain at submission and needs no check here) is a SNAPSHOT —
+   * `planCustodyChange` built it from whatever `account.guard` the caller last hydrated,
+   * which is NOT re-read at the moment the custody button is clicked. This modal independently
+   * re-reads the account's REAL current guard fresh, right above (`accountGuardResolved`), and
+   * collects signers against THAT — never cross-checked against what `initialComposite` already
+   * contains. If the account's real guard changed since the caller's last hydration, submitting
+   * would embed the STALE keys/pred as the "preserved" branch while being signed against the NEW
+   * guard — in the worst case, silently reverting a legitimate guard change. So: refuse to
+   * execute (rather than guess) whenever the inline member disagrees with the fresh read, INCLUDING
+   * while that fresh read is still in flight or failed (`accountGuardResolved` null) — "not yet
+   * proven safe" blocks the same as "proven unsafe".
+   */
+  const compositeStaleMismatch = useMemo(() => {
+    if (!initialComposite) return false;
+    const inlineMember = initialComposite.members.find(
+      (m): m is RotateGuardCompositeMember & { kind: "keyset" } => m.kind === "keyset",
+    );
+    if (!inlineMember) return false;
+    if (!accountGuardResolved) return true;
+    const sameKeys =
+      inlineMember.keys.length === accountGuardResolved.keys.length &&
+      new Set(accountGuardResolved.keys).size === accountGuardResolved.keys.length &&
+      inlineMember.keys.every((k) => accountGuardResolved.keys.includes(k));
+    return !(sameKeys && inlineMember.pred === accountGuardResolved.pred);
+  }, [initialComposite, accountGuardResolved]);
 
   const newGuardForSigning = useMemo(() => {
     if (!guardValue) return null;
@@ -242,7 +320,8 @@ export default function RotateGuardModal({
     && !loadingInfo
     && infoData !== null
     && patronGuardLoaded
-    && accountGuardLoaded;
+    && accountGuardLoaded
+    && !compositeStaleMismatch;
 
   // ── Effects ──
   useEffect(() => {
@@ -290,11 +369,22 @@ export default function RotateGuardModal({
   useEffect(() => {
     if (open) {
       setPatronMode(initialPatronMode); setSelectedCustomAccount(null);
-      setGuardValue(null); setGuardMode("define"); setExistingSafe(false);
+      /* RE-SEED, DON'T BLINDLY NULL. This effect runs on the FIRST commit too —
+         `open` has no "previous value" to differ from on mount, so a bare
+         `setGuardValue(null)` here was wiping the `initialGuard` seed the
+         `useState` initializer above had JUST set, on the very same mount, every
+         time (confirmed: the custody caller in OuronetAccountsTab.tsx always
+         mounts this component fresh with `open` hardcoded true — never toggles
+         an already-mounted instance false→true — so there was no "reopen" for
+         this effect to legitimately be resetting). Mirrors the `useState`
+         initializer exactly so both agree on what "open" means for this prop. */
+      setGuardValue(initialGuard ? { mode: "define", keys: initialGuard.keys, pred: initialGuard.pred } : null);
+      setGuardMode("define"); setExistingSafe(false);
       setManualKeys({}); setResolvedManualKeys({}); setIsProcessing(false);
     }
-    // initialPatronMode intentionally captured per-open — a Redux setting change
-    // while the modal is closed should take effect on next open, not mid-open.
+    // initialPatronMode/initialGuard intentionally captured per-open — a Redux
+    // setting change (or a new custody plan) while the modal is closed should
+    // take effect on next open, not mid-open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -323,7 +413,7 @@ export default function RotateGuardModal({
       const gasStationKey    = await getStoaChainKeyPairsByPublicKey(gasStationPub);
       if (!gasStationKey) { toast.error("Cannot resolve Gas Station key"); setIsProcessing(false); return; }
 
-      const mode = guardValue?.mode ?? "define";
+      const mode = initialComposite ? "composite" : (guardValue?.mode ?? "define");
       const result = await rotateGuard({
         patronAddress:   patronAccount!.address,
         accountAddress:  account.address,
@@ -331,7 +421,13 @@ export default function RotateGuardModal({
         newKeys:         mode === "define" ? guardDefineKeys : undefined,
         newPred:         mode === "define" ? guardDefinePred : undefined,
         keysetRef:       mode === "existing" ? guardExistingRef : undefined,
-        safe:            mode === "define" ? true : existingSafe,
+        compositeMembers:    mode === "composite" ? initialComposite!.members : undefined,
+        compositeCombinator: mode === "composite" ? initialComposite!.combinator : undefined,
+        // "composite" forces `safe: true` for the same reason "define" always has: the new
+        // guard must also be enforced at install time (`DALOS|C>ROTATE-OA-GUARD`'s own
+        // `(if safe (enforce-guard new-guard) true)`), and a composite granting custody is
+        // exactly the shape that check exists to protect — it must never install un-enforced.
+        safe:            mode === "define" || mode === "composite" ? true : existingSafe,
         gasStationKey,
         patronGuardKeys:  patronSignKeys,
         accountGuardKeys: accountSignKeys,
@@ -346,6 +442,26 @@ export default function RotateGuardModal({
   };
 
   if (!open) return null;
+
+  /* Read-only — see `initialComposite`'s own doc comment for why this never becomes an
+     editable `GuardEntryInput`. Computed once, referenced from BOTH `Zone2Wrapper` copies below
+     (unlike `GuardEntryInput`, this carries no internal state of its own, so one JSX value is
+     safe to reuse — there is no "separate mount" concern to duplicate for). */
+  const compositeSummary = initialComposite && (
+    <div data-testid="rotate-guard-composite-summary">
+      <div style={{ fontSize: 11, color: "#888", marginBottom: 6 }}>
+        New guard — {initialComposite.combinator === "any" ? "ANY ONE of" : "ALL of"} the following may act:
+      </div>
+      {initialComposite.members.map((m, i) => (
+        <div key={i} style={{
+          fontSize: 12, fontFamily: "monospace", padding: "6px 8px", marginBottom: 4,
+          background: "#18181b", borderRadius: 4, border: "1px solid #262626",
+        }}>
+          {compositeMemberSummary(m)}
+        </div>
+      ))}
+    </div>
+  );
 
   const ICON = <Shield className="h-5 w-5" style={{ color: "#ceac5f" }} />;
 
@@ -376,6 +492,8 @@ export default function RotateGuardModal({
             ? IGNIS_COST_UNREADABLE_BLOCKER
             : insufficientIgnis
             ? "Insufficient IGNIS"
+            : compositeStaleMismatch
+            ? "Guard changed since this plan was computed — close and reopen"
             : <><Shield className="inline h-4 w-4 mr-1.5 align-text-bottom" />Rotate Guard</>,
           processingContent: <><Loader2 className="inline h-4 w-4 mr-2 animate-spin" />Processing…</>,
         }}
@@ -420,19 +538,42 @@ export default function RotateGuardModal({
           }}
           collapsedContent={
             <>
-              <GuardEntryInput
-                labelIndex={3}
-                varName="guard"
-                onChange={setGuardValue}
-                onModeChange={setGuardMode}
-              />
-              <BoolEntryInput
-                labelIndex={4}
-                varName="safe"
-                value={guardMode === "define" ? true : existingSafe}
-                onChange={guardMode === "existing" ? setExistingSafe : undefined}
-                variant={guardMode === "define" ? "autonomous" : "free"}
-              />
+              {/* THE INTENT, ABOVE THE EDITOR IT EXPLAINS. Placed here rather than at the top of
+                  the modal on purpose: this is the disclaimer for the guard being composed
+                  immediately below it, and a disclaimer separated from the control it governs
+                  is read as preamble. */}
+              {intent && (
+                <div data-testid="rotate-guard-intent" style={{
+                  border: "1px solid #f59e0b", borderRadius: 6, padding: "10px 12px",
+                  marginBottom: 10, background: "#f59e0b10",
+                }}>
+                  <div style={{ color: "#f59e0b", fontWeight: 700, fontSize: 12, marginBottom: 6 }}>
+                    {intent.title}
+                  </div>
+                  {intent.lines.map((l, i) => (
+                    <p key={i} style={{ fontSize: 11, lineHeight: 1.5, margin: "0 0 6px" }}>{l}</p>
+                  ))}
+                </div>
+              )}
+              {initialComposite ? compositeSummary : (
+                <>
+                  <GuardEntryInput
+                    labelIndex={3}
+                    varName="guard"
+                    onChange={setGuardValue}
+                    onModeChange={setGuardMode}
+                    initialKeys={initialGuard?.keys}
+                    initialPred={initialGuard?.pred}
+                  />
+                  <BoolEntryInput
+                    labelIndex={4}
+                    varName="safe"
+                    value={guardMode === "define" ? true : existingSafe}
+                    onChange={guardMode === "existing" ? setExistingSafe : undefined}
+                    variant={guardMode === "define" ? "autonomous" : "free"}
+                  />
+                </>
+              )}
             </>
           }
         >
@@ -448,19 +589,35 @@ export default function RotateGuardModal({
             value={account.address}
             variant="autonomous"
           />
-          <GuardEntryInput
-            labelIndex={3}
-            varName="guard"
-            onChange={setGuardValue}
-            onModeChange={setGuardMode}
-          />
-          <BoolEntryInput
-            labelIndex={4}
-            varName="safe"
-            value={guardMode === "define" ? true : existingSafe}
-            onChange={guardMode === "existing" ? setExistingSafe : undefined}
-            variant={guardMode === "define" ? "autonomous" : "free"}
-          />
+          {/* THE EXPANDED-ZONE-2 TWIN of the `collapsedContent` copy above — found missing
+              during review: `Zone2Wrapper` renders exactly ONE of `children` (this branch, once
+              the user clicks to expand "Zone 2 — INPUTS") or `collapsedContent` (the default,
+              seeded copy) at a time, never both. Omitting the seed here meant expanding the zone
+              swapped in a genuinely fresh, UNSEEDED `GuardEntryInput`, whose own mount-time
+              "notify parent" effect immediately fired `onChange(null)` — wiping the custody plan
+              the collapsed view had just shown prefilled, with no indication why. Both copies
+              must agree regardless of which one the user happens to land on. Same requirement
+              applies to `compositeSummary` — it carries no state to wipe, but must still render
+              identically regardless of which Zone2Wrapper branch mounts. */}
+          {initialComposite ? compositeSummary : (
+            <>
+              <GuardEntryInput
+                labelIndex={3}
+                varName="guard"
+                onChange={setGuardValue}
+                onModeChange={setGuardMode}
+                initialKeys={initialGuard?.keys}
+                initialPred={initialGuard?.pred}
+              />
+              <BoolEntryInput
+                labelIndex={4}
+                varName="safe"
+                value={guardMode === "define" ? true : existingSafe}
+                onChange={guardMode === "existing" ? setExistingSafe : undefined}
+                variant={guardMode === "define" ? "autonomous" : "free"}
+              />
+            </>
+          )}
         </Zone2Wrapper>
 
         {/* ── Zone 3 — Signing ──

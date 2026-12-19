@@ -421,18 +421,28 @@ describe("executeRotateGuard — G, headless, both buildable forms", () => {
   it("the installed `rotateGuard` still maps the two modes to the two guard expressions this API promises", async () => {
     // G's `mode` discriminant is only meaningful because upstream turns
     // "define" into `(read-keyset "ks")` and "existing" into
-    // `(keyset-ref-guard "<ref>")` (`guardFunctions.js:48-50`). This module
+    // `(keyset-ref-guard <ref>)` (`guardFunctions.js:48-50`). This module
     // documents that mapping and the engine depends on it; if a dependency
     // bump reshuffles it, a "define" request would silently rotate the guard
     // to something other than the keys the user chose. Pinned against the
     // INSTALLED file so the bump fails here instead of on chain.
+    //
+    // As of ouronet-core 5.4.1/5.4.2, the "existing" branch's `keysetRef` (and
+    // patron/account addresses elsewhere in the same builder) is wrapped in a
+    // local `pactStr()` escaping helper rather than interpolated as a bare
+    // `"${keysetRef}"` — a real Pact-injection fix, found and proven
+    // exploitable during this topic's T7 review. The pin below was updated to
+    // match that safer shape; it would have caught the earlier version-pin
+    // gap (codex-ouronet silently still resolving the pre-fix 5.4.0) the
+    // moment the dependency was correctly bumped, since the old literal
+    // stopped appearing in the installed file.
     const upstream = readFileSync(
       resolve(__dirname, "../node_modules/@ouronet/ouronet-core/dist/interactions/guardFunctions.js"),
       "utf8",
     );
     expect(upstream).toContain('mode === "define"');
     expect(upstream).toContain('`(read-keyset "ks")`');
-    expect(upstream).toContain('`(keyset-ref-guard "${keysetRef}")`');
+    expect(upstream).toContain('`(keyset-ref-guard ${pactStr(keysetRef');
     expect(upstream).toContain("TS01-C1.DALOS|C_RotateGuard");
   });
 });

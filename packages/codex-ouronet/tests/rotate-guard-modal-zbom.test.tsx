@@ -169,7 +169,10 @@ vi.mock("../src/zbom/patron/usePatronSelectionDefaults.js", async (importOrigina
 // Imported AFTER the mocks above so the mocked modules are in effect.
 const { default: RotateGuardModal } = await import("../src/zbom/modals/RotateGuardModal.js");
 
-function renderModal() {
+function renderModal(
+  initialGuard?: { keys: string[]; pred: string } | null,
+  initialComposite?: { members: Array<{ kind: "keyset-ref"; ref: string } | { kind: "keyset"; keys: string[]; pred: string }>; combinator: "any" | "all" } | null,
+) {
   const adapter = new MemoryCodexAdapter("dev");
   return render(
     <CodexProvider adapter={adapter}>
@@ -180,6 +183,8 @@ function renderModal() {
         accounts={[patronAccountFx, targetAccountFx]}
         kadenaSeeds={kadenaSeedsFx}
         stoaChainAccounts={[]}
+        initialGuard={initialGuard ?? null}
+        initialComposite={initialComposite ?? null}
       />
     </CodexProvider>,
   );
@@ -226,5 +231,244 @@ describe("<RotateGuardModal> (zbom CFM modal) — guard resolution", () => {
     // trivially-satisfies-with-zero-keys bug produces).
     expect(call.patronGuardKeys.map((k) => k.publicKey)).toEqual([PATRON_RESOLVED_KEY]);
     expect(call.accountGuardKeys.map((k) => k.publicKey)).toEqual([ACCOUNT_RESOLVED_KEY]);
+  });
+});
+
+/**
+ * `initialGuard` prefill — ouronet-master-custody review round.
+ *
+ * Found during review (correctness lens + two independent validators, both CONFIRMED): the
+ * `initialGuard` prop this modal added for the Ouronet Master Admin custody feature
+ * (`OuronetAccountsTab.tsx`'s "Add/Remove Ouronet Master Custody" button) was a no-op as far as
+ * the rendered editor was concerned, for TWO independent reasons:
+ *
+ *   1. `GuardEntryInput` (`zbom/cfm/inputs.tsx`) had no prop to seed its OWN internal `keys`/
+ *      `pred` state from anything — it always initialized to `[""]`/`"keys-all"` regardless of
+ *      what the parent mirrored in `guardValue`. Fixed by adding `initialKeys`/`initialPred`.
+ *   2. Even with (1) fixed, this modal's own `useEffect(() => { if (open) { ...; setGuardValue(null); ... } }, [open])`
+ *      ran on the FIRST commit too (there is no "previous open" to diff against on mount), and the
+ *      custody caller always mounts this component fresh with `open` hardcoded `true` — so the
+ *      effect immediately wiped the seeded `guardValue` right back to `null` on every single open.
+ *
+ * Both had to be fixed together: fixing only (1) would still have the parent's `guardValue`
+ * mirror (and therefore `guardValid`/`canExecute`) wiped to null even though the key INPUT
+ * visually showed the right value: the Execute button would look broken, then. Fixing only (2)
+ * would resurrect the *mirrored state* correctly but the key input field itself would still
+ * render as blank at (1)'s default.
+ */
+describe("<RotateGuardModal> — initialGuard prefill (ouronet-master-custody)", () => {
+  beforeEach(() => {
+    getStoaChainAccountGuardMock.mockClear();
+    getIgnisBalanceMock.mockClear();
+    rotateGuardMock.mockClear();
+  });
+
+  it("shows the prefilled key in the editor immediately, and it is NOT wiped back to blank after mount", async () => {
+    renderModal({ keys: [NEW_GUARD_KEY], pred: "keys-all" });
+
+    const keyInput = (await screen.findByPlaceholderText(/public key hex \(64 chars\)/i)) as HTMLInputElement;
+    // Confirmed red against the pre-fix code: this failed with keyInput.value === ""
+    // (both without the GuardEntryInput seed, and — once that alone was added — because
+    // the reset-on-open effect still fired after it and nulled the mirrored state).
+    expect(keyInput.value).toBe(NEW_GUARD_KEY);
+
+    // Give any further post-mount effects a tick to run, then assert the value STILL
+    // holds — not merely true for one instant mid-render before a later effect clobbers it.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(keyInput.value).toBe(NEW_GUARD_KEY);
+  });
+
+  it("the prefilled guard reaches rotateGuard without the user re-typing anything", async () => {
+    renderModal({ keys: [NEW_GUARD_KEY], pred: "keys-all" });
+
+    await waitFor(() => {
+      expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(patronAccountFx.address);
+      expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(targetAccountFx.address);
+    });
+
+    // No fireEvent.change on the key input anywhere in this test — the whole point.
+    const executeButton = await screen.findByRole("button", { name: /rotate guard/i });
+    await waitFor(() => expect((executeButton as HTMLButtonElement).disabled).toBe(false));
+
+    await act(async () => {
+      fireEvent.click(executeButton);
+    });
+
+    await waitFor(() => expect(rotateGuardMock).toHaveBeenCalledTimes(1));
+    const call = rotateGuardMock.mock.calls[0][0] as {
+      newKeys: string[];
+      newPred: string;
+      newGuardKeys: Array<{ publicKey: string }>;
+    };
+    expect(call.newKeys).toEqual([NEW_GUARD_KEY]);
+    expect(call.newPred).toBe("keys-all");
+    expect(call.newGuardKeys.map((k) => k.publicKey)).toEqual([NEW_GUARD_KEY]);
+  });
+
+  it("a caller with no initialGuard still gets today's blank editor (unchanged default)", async () => {
+    renderModal(null);
+    const keyInput = (await screen.findByPlaceholderText(/public key hex \(64 chars\)/i)) as HTMLInputElement;
+    expect(keyInput.value).toBe("");
+  });
+
+  /**
+   * Found during review (correctness lens HIGH, CONFIRMED): `Zone2Wrapper` renders exactly ONE
+   * of `children` or `collapsedContent` at a time, and this modal has a `GuardEntryInput` in
+   * BOTH — the seed only reached the `collapsedContent` copy (the one that mounts by default,
+   * since `DEFAULT_UI_SETTINGS.zbomZone2` is `false`). Expanding Zone 2 swapped in the OTHER,
+   * unseeded `GuardEntryInput`, whose own mount effect fired `onChange(null)` and wiped the
+   * prefilled guard the user had just been looking at.
+   */
+  it("expanding Zone 2 does not wipe the prefilled guard (both GuardEntryInput mounts must agree)", async () => {
+    renderModal({ keys: [NEW_GUARD_KEY], pred: "keys-all" });
+
+    const firstKeyInput = (await screen.findByPlaceholderText(/public key hex \(64 chars\)/i)) as HTMLInputElement;
+    expect(firstKeyInput.value).toBe(NEW_GUARD_KEY);
+
+    fireEvent.click(screen.getByText("Zone 2 — INPUTS"));
+
+    const expandedKeyInput = (await screen.findByPlaceholderText(/public key hex \(64 chars\)/i)) as HTMLInputElement;
+    expect(expandedKeyInput.value).toBe(NEW_GUARD_KEY);
+  });
+});
+
+/**
+ * `initialComposite` — the 2026-12-18/19 u:-admission ruling's composite-grant path
+ * (ouronet-master-custody plan.md T6). UNLIKE `initialGuard`, there is no editable input at all
+ * here: the plan is already fully determined (two fixed branches, a fixed combinator), so
+ * `guardValid` must be true immediately and `rotateGuard` must be called with `mode: "composite"`
+ * and the exact members/combinator handed in — with NO additional signers beyond the account's
+ * own current-guard keys (see `RotateGuardModal.tsx`'s `initialComposite` doc comment for why:
+ * the non-admin branch, for a GRANT, is byte-identical to the account's current guard, so
+ * whatever already satisfies `accountAnalysis` already satisfies that branch).
+ */
+describe("<RotateGuardModal> — initialComposite (Ouronet Master Admin custody, u: ruling)", () => {
+  const COMPOSITE = {
+    members: [
+      { kind: "keyset-ref" as const, ref: "ouronet-ns.dh_master-keyset" },
+      { kind: "keyset-ref" as const, ref: "ouronet-ns.dh_sc_dispenser-keyset" },
+    ],
+    combinator: "any" as const,
+  };
+
+  beforeEach(() => {
+    getStoaChainAccountGuardMock.mockClear();
+    getIgnisBalanceMock.mockClear();
+    rotateGuardMock.mockClear();
+  });
+
+  it("renders a read-only summary of both branches, never an editable key input", async () => {
+    renderModal(null, COMPOSITE);
+    expect(await screen.findByTestId("rotate-guard-composite-summary")).toBeTruthy();
+    expect(screen.queryByPlaceholderText(/public key hex \(64 chars\)/i)).toBeNull();
+    expect(screen.getByText(/ouronet-ns\.dh_master-keyset/)).toBeTruthy();
+    expect(screen.getByText(/ouronet-ns\.dh_sc_dispenser-keyset/)).toBeTruthy();
+  });
+
+  it("becomes executable with NO user input — the plan is already fully determined", async () => {
+    renderModal(null, COMPOSITE);
+    await waitFor(() => {
+      expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(patronAccountFx.address);
+      expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(targetAccountFx.address);
+    });
+    const executeButton = await screen.findByRole("button", { name: /rotate guard/i });
+    await waitFor(() => expect((executeButton as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("calls rotateGuard with mode: composite, the exact members/combinator, safe: true, and no extra signers", async () => {
+    renderModal(null, COMPOSITE);
+    await waitFor(() => {
+      expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(patronAccountFx.address);
+      expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(targetAccountFx.address);
+    });
+    const executeButton = await screen.findByRole("button", { name: /rotate guard/i });
+    await waitFor(() => expect((executeButton as HTMLButtonElement).disabled).toBe(false));
+
+    await act(async () => {
+      fireEvent.click(executeButton);
+    });
+
+    await waitFor(() => expect(rotateGuardMock).toHaveBeenCalledTimes(1));
+    const call = rotateGuardMock.mock.calls[0][0] as {
+      mode: string;
+      compositeMembers: unknown;
+      compositeCombinator: string;
+      safe: boolean;
+      accountGuardKeys: Array<{ publicKey: string }>;
+      newGuardKeys: Array<{ publicKey: string }>;
+    };
+    expect(call.mode).toBe("composite");
+    expect(call.compositeMembers).toEqual(COMPOSITE.members);
+    expect(call.compositeCombinator).toBe("any");
+    expect(call.safe).toBe(true);
+    // The account's OWN current-guard signer is what proves ownership — no separate
+    // "new guard" signer set, since the non-admin branch IS the current guard, unchanged.
+    expect(call.accountGuardKeys.map((k) => k.publicKey)).toEqual([ACCOUNT_RESOLVED_KEY]);
+    expect(call.newGuardKeys).toEqual([]);
+  });
+
+  /**
+   * FOUND DURING ADVERSARIAL REVIEW (CONFIRMED HIGH): the composite plan's inline `"keyset"`
+   * member is a SNAPSHOT of `account.guard` taken whenever `OuronetAccountsTab` last hydrated
+   * (on mount, or when a transaction confirms) — NOT re-read at custody-button-click time. This
+   * modal independently re-reads the account's REAL current guard fresh, every time it opens
+   * (`getStoaChainAccountGuard`), and collects signers against THAT — never cross-checked
+   * against what `initialComposite` already contains. If the two ever disagree (the account's
+   * real guard changed since the tab's last hydration), the composite submitted would embed the
+   * STALE keys/pred as the "preserved" branch while being signed against the NEW guard — in the
+   * worst case, silently reverting a legitimate guard change the user made since. This only
+   * affects an inline `"keyset"` member (a threshold/plain-keyset original branch) — a
+   * `"keyset-ref"` member re-resolves fresh on-chain at submission, so is unaffected (see the
+   * tests above, which only use keyset-ref members).
+   */
+  describe("inline 'keyset' composite member — re-validated against the modal's own fresh guard read", () => {
+    it("becomes executable when the inline member's keys/pred MATCH the fresh on-chain read exactly", async () => {
+      renderModal(null, {
+        members: [
+          { kind: "keyset-ref" as const, ref: "ouronet-ns.dh_master-keyset" },
+          { kind: "keyset" as const, keys: [ACCOUNT_RESOLVED_KEY], pred: "keys-all" },
+        ],
+        combinator: "any" as const,
+      });
+      await waitFor(() => expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(targetAccountFx.address));
+      const executeButton = await screen.findByRole("button", { name: /rotate guard/i });
+      await waitFor(() => expect((executeButton as HTMLButtonElement).disabled).toBe(false));
+    });
+
+    it("NEVER becomes executable when the inline member's keys are STALE — disagrees with the fresh on-chain read", async () => {
+      renderModal(null, {
+        members: [
+          { kind: "keyset-ref" as const, ref: "ouronet-ns.dh_master-keyset" },
+          // The mock always resolves the target account to `{pred:"keys-all", keys:[ACCOUNT_RESOLVED_KEY]}`
+          // (see getStoaChainAccountGuardMock above) — this embeds a DIFFERENT key list, simulating
+          // a guard that changed on-chain since the tab last hydrated.
+          { kind: "keyset" as const, keys: [ACCOUNT_RESOLVED_KEY, "stale-extra-key-not-on-chain"], pred: "keys-all" },
+        ],
+        combinator: "any" as const,
+      });
+      await waitFor(() => expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(targetAccountFx.address));
+      const executeButton = await screen.findByTestId("zbom-execute-button");
+      // Give every resolution effect a tick to fully settle, then assert the button STAYS
+      // disabled — not merely disabled for one instant before a later effect enables it.
+      await new Promise((r) => setTimeout(r, 50));
+      expect((executeButton as HTMLButtonElement).disabled).toBe(true);
+      expect(executeButton.textContent).toMatch(/guard changed/i);
+      expect(rotateGuardMock).not.toHaveBeenCalled();
+    });
+
+    it("NEVER becomes executable when the inline member's PREDICATE disagrees, even with identical keys", async () => {
+      renderModal(null, {
+        members: [
+          { kind: "keyset-ref" as const, ref: "ouronet-ns.dh_master-keyset" },
+          { kind: "keyset" as const, keys: [ACCOUNT_RESOLVED_KEY], pred: "keys-any" },
+        ],
+        combinator: "any" as const,
+      });
+      await waitFor(() => expect(getStoaChainAccountGuardMock).toHaveBeenCalledWith(targetAccountFx.address));
+      const executeButton = await screen.findByTestId("zbom-execute-button");
+      await new Promise((r) => setTimeout(r, 50));
+      expect((executeButton as HTMLButtonElement).disabled).toBe(true);
+      expect(rotateGuardMock).not.toHaveBeenCalled();
+    });
   });
 });

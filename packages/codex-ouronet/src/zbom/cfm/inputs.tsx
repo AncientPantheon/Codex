@@ -847,6 +847,21 @@ export interface GuardEntryInputProps {
   /** Called whenever the active tab changes (needed by parent to switch BoolEntryInput variant). */
   onModeChange?: (mode: GuardInputMode) => void;
   disabled?: boolean;
+  /**
+   * SEED the "Define Keyset" tab with a caller-computed guard — e.g. the Ouronet Master Admin
+   * custody planner's output. Applied only at MOUNT (via the `useState` initializer below); this
+   * component does not watch these props for later changes, matching every other "seeded, not
+   * locked" prefill in this codebase (the user can freely edit from here). Omit to get today's
+   * unchanged default (`[""]` / `"keys-all"`).
+   *
+   * Added because a caller passing a pre-computed guard down through `onChange`'s mirrored state
+   * (e.g. `RotateGuardModal`'s `initialGuard`) was previously a NO-OP as far as the actual editor
+   * UI was concerned: this component's `keys`/`pred` state was always hardcoded to the blank
+   * default regardless of what the parent's own state held, so the user saw an empty editor and
+   * had to retype the exact keyset a caller already computed for them.
+   */
+  initialKeys?: string[];
+  initialPred?: string;
 }
 
 export function GuardEntryInput({
@@ -858,6 +873,8 @@ export function GuardEntryInput({
   onChange,
   onModeChange,
   disabled,
+  initialKeys,
+  initialPred,
 }: GuardEntryInputProps) {
   const COLOR = "#cd7f32";
 
@@ -876,8 +893,12 @@ export function GuardEntryInput({
   };
 
   // ── Define tab state ──
-  const [keys, setKeys]                 = useState<string[]>([""]);
-  const [pred, setPred]                 = useState<PredValue>("keys-all");
+  const [keys, setKeys]                 = useState<string[]>(
+    initialKeys && initialKeys.length > 0 ? initialKeys : [""],
+  );
+  const [pred, setPred]                 = useState<PredValue>(
+    (initialPred as PredValue | undefined) ?? "keys-all",
+  );
   const [predOpen, setPredOpen]         = useState(false);
   const [predSearch, setPredSearch]     = useState("");
 

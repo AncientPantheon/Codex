@@ -19,6 +19,9 @@
  * the Pact code via the "ks" data slot.
  */
 
+import { OURONET_MASTER_ADMIN_KEY } from "../../guards/masterCustody.js";
+import { CUSTODY_DISCLAIMER, CUSTODY_DISCLAIMER_SHORT } from "../../guards/custodyCopy.js";
+import { minimumSignersFor } from "../../guards/predicates.js";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { ZbomModalFrame } from "../ui/ZbomModalFrame.js";
 import { InfoTooltip } from "../ui/InfoTooltip.js";
@@ -234,6 +237,13 @@ export default function ActivateStandardAccountModal({
   const autoStoaChainAcc  = useMemo(() => stoaChainAccounts.find(a => a.address === autoStoaChainAddr) ?? null, [stoaChainAccounts, autoStoaChainAddr]);
 
   // ── Effective values ──
+  /**
+   * "ALLOW ACCESS TO THE OURONET MASTER ADMIN TO MY OURONET ACCOUNT" — off by default, and that
+   * default is the whole ethic of the control. A permission this broad is not something a user
+   * should discover they granted.
+   */
+  const [grantCustody, setGrantCustody] = useState(false);
+
   const effectiveGuardKeys  = autoMode
     ? (primeKey1 ? [primeKey1] : [])
     : (guardValue?.mode === "define" ? guardValue.keys : guardValue?.mode === "existing" ? guardValue.resolvedKeys : []);
@@ -242,6 +252,28 @@ export default function ActivateStandardAccountModal({
     : (guardValue?.mode === "define" ? guardValue.pred : guardValue?.mode === "existing" ? guardValue.resolvedPred : "keys-all");
   const effectiveStoaChainAddr = autoMode ? autoStoaChainAddr : manualStoaChain.trim();
   const effectiveStoaChain     = autoMode ? autoStoaChainAcc : stoaChainAccounts.find(a => a.address === effectiveStoaChainAddr) ?? null;
+
+  /**
+   * CAN CUSTODY EVEN BE GRANTED FOR THIS GUARD? Found during review: this toggle used to widen
+   * ANY guard to `pred: "keys-any"` unconditionally the moment it was ticked — including a
+   * manually-composed multi-key threshold (e.g. `keys-2-of-3`), which silently demolished it to
+   * "any ONE of your 3 keys alone," not the 2-signature guard the editor showed the user
+   * composing. `planCustodyChange` (masterCustody.ts) already refuses exactly this for an
+   * EXISTING account's rotation (`min !== 1` → `needs-composite`); this mirrors that same check
+   * for a brand-NEW account's guard. `true` before any key is entered (`effectiveGuardKeys.length
+   * === 0`) so the warning only fires once there is a real candidate guard to judge, not
+   * pre-emptively against an empty editor.
+   */
+  const custodyEligible =
+    effectiveGuardKeys.length === 0 || minimumSignersFor(effectiveGuardPred, effectiveGuardKeys.length) === 1;
+
+  // AUTO-UNTICK rather than silently submit a demolished guard: if the user ticks custody on a
+  // single-key guard, then switches to manual mode and composes a real threshold, the box must
+  // not stay checked carrying stale intent — same "the picker must no longer OFFER it" discipline
+  // `inputs.tsx`'s own "Auto-reset pred when it becomes unavailable" effect already follows.
+  useEffect(() => {
+    if (grantCustody && !custodyEligible) setGrantCustody(false);
+  }, [grantCustody, custodyEligible]);
 
   // ── Info fetch (full — for execute) ──
   useEffect(() => {
@@ -302,9 +334,12 @@ export default function ActivateStandardAccountModal({
     if (stoaChainNeed > 0 && !hasEnoughStoa) return false;
     if (!autoMode && !guardValue) return false;
     if (effectiveGuardKeys.length === 0) return false;
+    // Defense in depth alongside the auto-untick effect above: never submit while a stale
+    // `grantCustody=true` is paired with a guard custody can no longer safely widen.
+    if (grantCustody && !custodyEligible) return false;
     return true;
   }, [isProcessing, loadingInfo, stoaUnreadable, effectiveStoaChainAddr, stoaChainNeed, hasEnoughStoa,
-      autoMode, guardValue, effectiveGuardKeys.length]);
+      autoMode, guardValue, effectiveGuardKeys.length, grantCustody, custodyEligible]);
 
   // ── Reset ──
   useEffect(() => {
@@ -370,6 +405,36 @@ export default function ActivateStandardAccountModal({
 
       // Synthetic guard for the new account — strategy.execute resolves
       // its keys from codex via the standard analyzeGuard path.
+      /**
+       * TWO GUARDS, AND CONFLATING THEM IS WHY THIS NEEDED CARE.
+       *
+       * ──────────────────────────────────────────────────────────────────────────────────────
+       * `newAccountGuard` is submitted BOTH as transaction data (`ks`, the guard the account
+       * will be born under) and in `guards:` below, where the signing layer flattens every
+       * guard's keys into the set of signatures it demands. Those two uses pull in opposite
+       * directions the moment custody is granted:
+       *
+       *   - the DATA must contain the Master Admin key — that is the entire feature;
+       *   - the SIGNER set must NOT, because this codex does not hold that key, and asking for
+       *     a signature nobody present can produce fails the activation outright.
+       *
+       * So the widened keyset goes in the data and the user's OWN keyset stays in `guards:`.
+       * That is sound on chain, not a workaround: `DALOS|C>DEPLOY-STANDARD-OURONET-ACCOUNT`
+       * proves the new guard with `U|G::UEV_Any [guard, (create-capability-guard (GOV))]`, and
+       * `keys-any` over [yours, admin] is satisfied by yours alone.
+       *
+       * `keys-any` IS FORCED, not chosen. The point of custody is that either party can act
+       * WITHOUT the other; under `keys-all` the Master Admin could do nothing alone and neither
+       * could the user, which is not what the toggle says and not what anybody wants.
+       */
+      /* `&& custodyEligible` is belt-and-suspenders: `canExecute` already blocks reaching
+         `handleExecute` at all while `grantCustody && !custodyEligible`, and the toggle
+         auto-unticks itself the moment the guard becomes ineligible — but this is the literal
+         guard-widening line for financial-custody code, so it does not trust either of those
+         alone to have fired first. */
+      const submittedGuard = grantCustody && custodyEligible
+        ? { keys: [...effectiveGuardKeys, OURONET_MASTER_ADMIN_KEY], pred: "keys-any" }
+        : { keys: effectiveGuardKeys, pred: effectiveGuardPred };
       const newAccountGuard = {
         keys: effectiveGuardKeys,
         pred: effectiveGuardPred,
@@ -379,7 +444,7 @@ export default function ActivateStandardAccountModal({
         build: ({ gasLimit, capsKeyPub, guardPubs, gasPrice, creationTime }: { gasLimit: number; capsKeyPub: string; guardPubs: string[]; gasPrice: number; creationTime: number }) => {
           let builder = Pact.builder
             .execution(pactCode)
-            .addData("ks", { keys: effectiveGuardKeys, pred: effectiveGuardPred })
+            .addData("ks", submittedGuard)   // WIDENED when custody is granted -- see above
             .setMeta({
               senderAccount: STOA_AUTONOMIC_OURONETGASSTATION,
               creationTime,
@@ -431,7 +496,17 @@ export default function ActivateStandardAccountModal({
     } catch (err) {
       _tx.fail((err as any)?.message ?? "Failed");
     } finally { setIsProcessing(false); }
+  /* `grantCustody`/`custodyEligible` listed EXPLICITLY, not just through `canExecute`. Found
+     during review: `canExecute`'s own BOOLEAN VALUE does not change when the custody checkbox
+     is toggled while the guard stays eligible (`grantCustody && !custodyEligible` is `false`
+     both before and after), so `useCallback`'s shallow comparison would otherwise see no change
+     and keep a STALE closure — one that could submit `submittedGuard` built from whatever
+     `grantCustody` held the last time this callback actually rebuilt, disagreeing with what the
+     checkbox currently shows (tick it, finish the form, untick it, click Activate: the stale
+     closure still grants custody). Financial-custody code does not get to rely on an unrelated
+     dependency happening to also change on the same render. */
   }, [canExecute, primeKey0, guardValue, effectiveGuardKeys, effectiveGuardPred, effectiveStoaChainAddr,
+      grantCustody, custodyEligible,
       ouroAccount, receivers, amounts, resolvedManualKeys,
       execute, ensureCodexUnlocked, onClose]);
 
@@ -528,6 +603,56 @@ export default function ActivateStandardAccountModal({
               value={ouroAccount.address}
               variant="autonomous"
             />
+          </div>
+
+          {/* OURONET MASTER ADMIN CUSTODY — the toggle, with the disclaimer behind it.
+              ABOVE the guard input, not below: it CHANGES the guard being composed below it, so
+              a user who reads downward meets the choice before its consequence rather than
+              after. */}
+          <div data-testid="custody-toggle-block" style={{
+            border: `1px solid ${grantCustody ? "#f59e0b" : "#3f3f46"}`, borderRadius: 6,
+            padding: "10px 12px", marginBottom: 10,
+            background: grantCustody ? "#f59e0b10" : "transparent",
+          }}>
+            <label style={{
+              display: "flex", alignItems: "flex-start", gap: 8,
+              cursor: custodyEligible ? "pointer" : "not-allowed",
+            }}>
+              <input type="checkbox" checked={grantCustody} data-testid="custody-toggle"
+                disabled={!custodyEligible}
+                onChange={e => setGrantCustody(e.target.checked)} style={{ marginTop: 2 }} />
+              <span style={{
+                fontSize: 12, fontWeight: 600,
+                color: !custodyEligible ? "#666" : grantCustody ? "#f59e0b" : "#d4d4d8",
+              }}>
+                Allow Access to the Ouronet Master Admin to my Ouronet Account
+                <span style={{ display: "block", fontWeight: 400, fontSize: 11, color: "#a1a1aa", marginTop: 2 }}>
+                  {CUSTODY_DISCLAIMER_SHORT}
+                </span>
+              </span>
+            </label>
+            {/* NOT OFFERED for a guard custody would silently demolish — mirrors
+                `planCustodyChange`'s "needs-composite" refusal for an EXISTING account's rotation
+                (masterCustody.ts), applied here to a NEW account's guard. Found during review:
+                this toggle used to widen ANY guard to `keys-any` unconditionally, which would
+                reduce a manually-composed `keys-2-of-3` (say) to "any ONE of the 3 keys alone." */}
+            {!custodyEligible && (
+              <p data-testid="custody-ineligible-reason" style={{ fontSize: 11, lineHeight: 1.5, color: "#f59e0b", margin: "8px 0 0" }}>
+                This guard needs more than one signature ({effectiveGuardPred} over {effectiveGuardKeys.length} key(s)),
+                so granting custody here would silently reduce it to a single key able to act alone — not offered.
+                Activate with a single-key guard, or grant custody from the Ouronet Accounts tab afterward instead.
+              </p>
+            )}
+            {/* THE FULL DISCLAIMER IS SHOWN ONLY WHEN THE BOX IS TICKED, and that is deliberate:
+                unticked it is a wall of warning about something the user is not doing, which is
+                how warnings get trained away. Ticked, it is the thing they are about to do. */}
+            {grantCustody && (
+              <div data-testid="custody-disclaimer" style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #f59e0b40" }}>
+                {CUSTODY_DISCLAIMER.map((l, i) => (
+                  <p key={i} style={{ fontSize: 11, lineHeight: 1.5, margin: "0 0 6px", color: "#d4d4d8" }}>{l}</p>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* INPUT II — guard:guard */}
