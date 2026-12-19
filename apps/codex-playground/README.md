@@ -25,6 +25,15 @@ Vite serves the shell against the workspace source (hot-reloadable). The other
 scripts: `npm run build` (production bundle), `npm run preview`, `npm run test`
 (the jsdom + RTL suite), `npm run typecheck` (`tsc --noEmit`).
 
+Every workspace-source import (`codex-core`, `codex-ouronet`, `codex-arweave`,
+and codex-ui's own JS barrels) is aliased straight to `src/` for hot reload — but
+`main.tsx`'s `@ancientpantheon/codex-ui/ui.css` import is a real stylesheet, which
+can't be redirected that way, so it resolves against codex-ui's real, **gitignored**
+`dist/ui.css`. `predev`/`prebuild` auto-build it (via the same
+`scripts/build-circular-pair.mjs` the root `npm run build` uses) the first time it's
+missing — e.g. right after cloning, or after `npm run clean` / `verify:release` —
+so `npm run dev` just works without a manual root build step first.
+
 ---
 
 ## Load a codex — two modes
