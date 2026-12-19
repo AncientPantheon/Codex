@@ -278,6 +278,18 @@ pin doing its job, not a regression: it would have caught finding 7's version-pi
 had the earlier bump attempt actually landed. Updated the assertion to match the new, safer
 shape.
 
+**11. [found and fixed while preparing T8's release commit]** The exact same class as finding 7,
+a third time: after fixing finding 8 (`ouronet-core` 5.4.2) and republishing, the three
+`package.json` floors were bumped to `>=5.4.1`/`^5.4.1` — one version short of the fix just
+published — and never re-bumped to `5.4.2`/re-installed. Caught before anything was committed
+by re-checking the installed `dist`/lockfile directly rather than trusting the floor edit alone.
+Fixed: floors bumped to `>=5.4.2`/`^5.4.2`, reinstalled, and the installed
+`guardFunctions.js` confirmed to contain both `pactStr(patronAddress)`/`pactStr(accountAddress)`
+call sites this time. Build + typecheck re-run clean. This is now the second time in this same
+round that a version-pin bump needed a second, independent verification pass to actually confirm
+— worth treating "the floor says X" and "X is what's installed" as two separate checks going
+forward, not one.
+
 **Suite after all Round 3 fixes:** `ouronet-core` 962/962 specs, clean typecheck. `codex-ouronet`
 full suite (3236 tests) passes; a full-suite run surfaces exactly one failure at a time under
 parallel load, but it is a DIFFERENT file each run (`pact-signatures.test.ts` one run,

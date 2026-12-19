@@ -58,9 +58,35 @@ The four internal member packages (`codex-core`, `codex-ui`, `codex-ouronet`, `c
 
 ## Status
 
-Version `1.13.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
+Version `1.14.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
 
 ## Version history
+
+**v1.14.0** — Ouronet Master Admin custody. Lets a user see whether the shared key from the
+Kadena→StoaChain migration can act alone on their Ouronet account, and grant or revoke that
+themselves — a row tag + Guard-section button (reusing the existing Rotate Guard flow) plus an
+activation-time toggle, off by default, with a disclaimer covering what custody permits (everything
+on Ouronet) and does not (cannot spend the account's own Payment Key's native STOA, though it can
+unwrap what's already inside Ouronet and redirect the payout address). Custody is modelled as "the
+key can act ALONE," not key membership — the same key under a threshold predicate is a co-signer,
+reported separately. A keyset-ref guard now resolves via one chain read on row expansion instead
+of permanently reporting unknown. Nine bugs found and fixed during review: the activation toggle
+used to silently collapse a manually-composed threshold guard to `keys-any`; a stale-closure bug
+could submit a custody decision disagreeing with the visible checkbox; the reused guard-rotation
+screen's own reset effect (and one of its two parallel input mounts) defeated the prefill this
+feature depends on; plus a dropped "open to anyone" signal on one composite-guard branch.
+**Also: custody can now be GRANTED on keyset-ref and threshold accounts**, not just single-key/
+`keys-any` ones — Ouronet's chain now admits a `u:` composite guard in the account-guard slot
+(owner ruling, `Deploy/PureV74` mainnet 2026-12-19), so the admin can be added as an independent
+extra way in via `(U|G.UEV_GuardOfAny [admin, the account's own original guard])`, built with
+`@ouronet/ouronet-core@^5.4.2`'s new `rotateGuard` `"composite"` mode. Nesting and capability
+guards (`c:`/`m:`/`p:`) stay refused; REMOVE/restore of a granted composite is deliberately left
+to the existing manual Rotate Guard entry path this round, not auto-built. Two more real bugs
+found and fixed in `ouronet-core` itself during this round's review: unescaped Pact-string
+interpolation (keyset-ref/keyset-name, then patron/account addresses) that a crafted value could
+exploit to splice a second live form into a signed transaction — fixed upstream in `5.4.1` and
+`5.4.2`; this package's own dependency floor had silently not picked up the first fix, now
+corrected and verified installed. No breaking changes.
 
 **v1.13.0** — Barebone vs Enriched codex classification. Adds
 `classifyCodexInventory()` (`codex-ouronet`), a shared breakdown of a codex's
@@ -255,7 +281,7 @@ release).
 | --- | --- |
 | `@ancientpantheon/codex-core` | `0.7.0` |
 | `@ancientpantheon/codex-ui` | `0.15.0` |
-| `@ancientpantheon/codex-ouronet` | `1.6.0` |
+| `@ancientpantheon/codex-ouronet` | `1.7.0` |
 | `@ancientpantheon/codex-arweave` | `0.9.3` |
 | `@ancientpantheon/arweave-core` | `0.5.0` |
 <!-- END member-versions -->

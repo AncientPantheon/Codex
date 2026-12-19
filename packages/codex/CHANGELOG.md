@@ -2,6 +2,76 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.14.0 — 2026-12-19
+
+**MINOR — a user can now see, and grant or revoke, whether the Ouronet Master Admin (the
+migration-era shared key) can act alone on their Ouronet account.**
+
+When Ouronet migrated from Kadena to StoaChain, every migrated account was recreated under a
+`keys-any` keyset of `[the user's key, a shared Ouronet Master Admin key]` — the only way to
+recreate accounts without holding every user's private key. That left every migrated account
+controllable by the admin. This release turns that pre-existing fact into a feature: transparency
+plus consent. A new row tag and Guard-section button on the Ouronet Accounts tab let a user see
+the state and flip it themselves (reusing the existing Rotate Guard signing flow — no second
+implementation of guard-key resolution or the `safe` flag); a new toggle at account activation,
+off by default, offers the same choice up front, with a disclaimer stating plainly what custody
+permits (everything on Ouronet) and what it does not (it cannot spend the native STOA sitting in
+the account's own Payment Key, though it can unwrap what is already inside Ouronet, and it can
+redirect the payout address).
+
+Custody is modelled as "the key can act ALONE" (the minimum signatures a guard's predicate needs
+is exactly 1 and the admin's key is in it) — not key membership. The same key under `keys-all` or
+an `m`-of-`n` threshold is a co-signer who can do nothing alone, reported as a separate, distinct
+state. A keyset-ref guard (a named on-chain keyset) resolves via one chain read the first time its
+row is expanded, instead of permanently reporting "unknown."
+
+Nine real bugs were found and fixed during review, all adversarially validated before being
+accepted: the activation toggle used to silently collapse a manually-composed multi-key or
+threshold guard down to `keys-any` the moment it was ticked, with no refusal path — a user who
+composed a real 2-of-3 guard and also wanted custody would have deployed an account openable by
+any ONE of the three keys alone, not the 2-of-3 shown on screen; the Guard-section button's
+own signing path had a stale-closure bug where toggling a React dependency that doesn't
+change `canExecute`'s computed value could leave a transaction-building function holding onto a
+custody decision that disagreed with what the checkbox currently showed; the reused Rotate Guard
+screen had its own pre-existing reset effect that wiped a prefilled guard on every single open
+(discovered because this is the first caller that ever relied on the prefill surviving); and one
+of that screen's two parallel input-editor mounts never received the same prefill at all, so
+expanding its "Inputs" section silently reset the plan. A composite-guard reader's "open to
+anyone" signal was also found dropped on one branch (unreachable through any account shape this
+chain currently allows, but exported and tested as a general reader) and corrected.
+
+**Also in this release — custody can now be GRANTED on keyset-ref and threshold accounts, not
+just single-key/`keys-any` accounts**, closing the one gap the first round of this feature left
+open. Ouronet's chain-side guard protocol (`DALOS.UEV_EnforceGuardProtocol`) refused any
+`u:`-prefixed composite guard in the account-guard slot until an owner ruling admitted it
+(`Deploy/PureV74`, mainnet 2026-12-19) specifically so this could be built: a composite guard
+`(ouronet-ns.U|G.UEV_GuardOfAny [admin, the account's own original guard])` lets the admin act as
+an independent, additional way in, without touching or narrowing what the account's own guard
+already allows. `@ouronet/ouronet-core` gained a matching `rotateGuard` `"composite"` mode
+(`^5.4.2`) to construct it; `planCustodyChange` now returns a `"composite"` plan for these account
+shapes instead of refusing outright, and `OuronetAccountsTab` renders a real grant button that
+flows through the existing Rotate Guard screen. Nesting (wrapping an already-composite guard in
+another composite) and capability guards (`c:`/`m:`/`p:`) remain refused — only `u:` moved, and
+only building ON an account's unwrapped original guard is permitted. The REMOVE/restore side of a
+granted composite custody is intentionally **not** built this round (the generic Rotate Guard
+screen's manual-entry path already covers it; `OuronetAccountsTab` says so honestly rather than
+offering a button that would need to resolve signers against a guard shape — a live `u:`
+composite — no rotation in this codebase has ever had to handle).
+
+Two more real bugs were found and fixed during this round's own adversarial re-review, both
+upstream in `@ouronet/ouronet-core` rather than in this package: `rotateGuard`'s keyset-ref/
+keyset-name interpolation into Pact code had no string escaping (proven exploitable — a crafted
+value could splice a second live Pact form into a signed transaction), fixed in `ouronet-core`
+`5.4.1`; the same gap was then found, during this round's own terminal review, to also apply to
+patron/account address interpolation in the same file, including the call that builds the signed
+rotation transaction itself — fixed in `ouronet-core` `5.4.2`. A separate process gap was also
+caught and closed: this package's own dependency floor had not actually been bumped to pick up
+the first fix, so the feature had been building and testing against the vulnerable dependency
+version the whole time that fix was believed to be in effect — now pinned to `>=5.4.2` and
+confirmed installed.
+
+No breaking changes.
+
 ## 1.13.0 — 2026-12-16
 
 **MINOR — a codex's account inventory had no way to ask "is this Barebone or
