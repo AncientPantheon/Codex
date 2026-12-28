@@ -58,9 +58,19 @@ The four internal member packages (`codex-core`, `codex-ui`, `codex-ouronet`, `c
 
 ## Status
 
-Version `1.14.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
+Version `1.15.0` on public npmjs. The aggregate: the six subpath barrels wired to the members and the members bundled in (JS + types self-contained — a TypeScript consumer type-checks against only this package + `arweave-core`). Licensed Apache-2.0. **Every** published entry bundles cleanly for the browser — verified by a CI gate that RESOLVES each entry at browser platform and fails the release on any unshimmable Node builtin.
 
 ## Version history
+
+**v1.15.0** — A keyset-ref guard now resolves and EXPANDS into its real keys in the UI (the
+account's own Guard, its Payment-Key Guard, and its Governor), each labeled "yours" or "Foreign
+Key" like every other key surface — instead of a flat ref-name pill, or (for a foreign/unnamespaced
+reference, e.g. a Payment Key guarded by another app's keyset) an "unknown guard shape" raw-JSON
+dump. Fixed `detectGuardKind` and the three other places that assumed a keyset-ref always carries
+a namespaced `{ns, ksn}` object rather than sometimes a bare string. Also closes a related gap:
+`analyzeGuard(...).satisfied` was `true` for any guard with no inline keys, which could auto-select
+a keyset-ref-guarded account the codex holds zero keys for as the spending patron and fail at
+submit — a shared evaluability check now gates both places that pick a patron. No breaking changes.
 
 **v1.14.0** — Ouronet Master Admin custody. Lets a user see whether the shared key from the
 Kadena→StoaChain migration can act alone on their Ouronet account, and grant or revoke that
@@ -281,7 +291,7 @@ release).
 | --- | --- |
 | `@ancientpantheon/codex-core` | `0.7.0` |
 | `@ancientpantheon/codex-ui` | `0.15.0` |
-| `@ancientpantheon/codex-ouronet` | `1.7.0` |
+| `@ancientpantheon/codex-ouronet` | `1.8.0` |
 | `@ancientpantheon/codex-arweave` | `0.9.3` |
 | `@ancientpantheon/arweave-core` | `0.5.0` |
 <!-- END member-versions -->

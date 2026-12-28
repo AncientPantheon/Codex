@@ -2,6 +2,34 @@
 
 All notable changes to `@ancientpantheon/codex`.
 
+## 1.15.0 — 2026-12-28
+
+**MINOR — a keyset-ref guard now resolves and expands into its real keys in the UI, instead of a
+flat ref-name pill or (for a foreign/unnamespaced reference) an "unknown guard shape" raw-JSON
+dump.**
+
+`detectGuardKind` only recognised a keyset-ref guard's `keysetref` field when it was a namespaced
+object (`{ns, ksn}`). A FOREIGN keyset-ref — one belonging to another app/ecosystem, with no
+namespace prefix (e.g. a Payment Key guarded by a keyset literally named `stoa-foundation-keyset`)
+— serialises as a bare string instead, and fell through to "unknown guard shape" with a raw JSON
+dump. Fixed, along with the three other places that assumed the same object-only shape
+(`resolveGuardKeys.ts`, `governorSerialize.ts`, `masterCustody.ts`'s custody-detection logic) —
+otherwise the fix would have just relocated the same bug into custody detection or Pact-code
+generation for an actual rotation transaction.
+
+On top of that fix, a keyset-ref guard — foreign or namespaced — now genuinely EXPANDS into its
+member keys on the Ouronet Accounts tab (the account's own Guard, its Payment-Key Guard, and its
+Governor), each labeled "yours" (by seed name) or "Foreign Key" exactly like every other key
+surface in the app, instead of stopping at a bare ref-name pill with nothing shown underneath.
+
+Also closes a related, previously-known gap: `analyzeGuard(...).satisfied` reports `true` for ANY
+guard with no inline keys (a threshold of 0 is satisfied by holding 0 keys) — which could auto-
+select a keyset-ref-guarded account with zero codex-held keys as the spending patron, then fail at
+submit with `Keyset failure`. A shared `guardIsEvaluable` check (promoted out of a private helper
+already used elsewhere) now gates both places that pick a patron to spend/sign from.
+
+No breaking changes.
+
 ## 1.14.0 — 2026-12-19
 
 **MINOR — a user can now see, and grant or revoke, whether the Ouronet Master Admin (the
