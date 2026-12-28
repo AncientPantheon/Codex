@@ -54,6 +54,22 @@ describe("resolveGuardKeys", () => {
     });
   });
 
+  it("UNFOLDS a foreign/unnamespaced keyset reference too — bare-string keysetref, not {ns, ksn}", async () => {
+    // A keyset-ref with no namespace prefix (e.g. a foreign Payment Key's keyset) serialises as
+    // a bare string. `detectGuardKind` must still classify it as keyset-ref, and the ref name
+    // passed to `describeKeyset` must be the string itself, never "undefined.undefined".
+    const describeKeyset = vi.fn(async () => ({ keys: [K1], pred: "keys-any" }));
+    const r = await resolveGuardKeys({ keysetref: "stoa-foundation-keyset" }, { describeKeyset });
+
+    expect(describeKeyset).toHaveBeenCalledWith("stoa-foundation-keyset");
+    expect(r).toEqual({
+      kind: "keyset-ref",
+      ref: "stoa-foundation-keyset",
+      pred: "keys-any",
+      keys: [K1],
+    });
+  });
+
   it("reports a FAILED ref resolution as unresolved — never as 'no keys'", async () => {
     const describeKeyset = vi.fn(async () => { throw new Error("node unreachable"); });
     const r = await resolveGuardKeys(

@@ -37,6 +37,7 @@
  */
 
 import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
+import { guardIsEvaluable } from "../guards/guardIsEvaluable.js";
 import type {
   IOuroAccount,
   IPureKeypair,
@@ -147,12 +148,10 @@ function unresolvedKeysetRefOf(guard: unknown): string | null {
  * So the emptiness check is not defensive tidying; without it this module
  * would report full control over an account the codex cannot sign for, and
  * the contradiction would surface as a `Keyset failure` at submit time.
+ *
+ * Promoted to `guards/guardIsEvaluable.ts` — a leaf module with no React import — so other
+ * headless callers can share this exact rule instead of re-deriving it. Imported above.
  */
-function guardIsEvaluable(guard: unknown): boolean {
-  if (typeof guard !== "object" || guard === null) return false;
-  const keys = (guard as { keys?: unknown }).keys;
-  return Array.isArray(keys) && keys.length > 0;
-}
 
 const UNRESOLVED_REF = (ref: string) =>
   `Added by address, and guarded by the keyset reference ${ref} — that ` +

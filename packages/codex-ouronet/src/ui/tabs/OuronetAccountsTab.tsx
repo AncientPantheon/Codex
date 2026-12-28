@@ -84,7 +84,7 @@ import { flattenStoaChainAccounts } from "../../zbom/cfm/seam.js";
 import { IconCopyBtn, IconDeleteBtn, IconRenameBtnRect } from "../internal/IconButtons.js";
 import { CodexModalShell } from "../internal/CodexModalShell.js";
 import { OuronetAddressHighlight } from "../internal/OuronetAddressHighlight.js";
-import { GuardTree } from "../internal/GuardTree.js";
+import { GuardTree, resolveKeysetRefForDisplay } from "../internal/GuardTree.js";
 import { detectOriginCurve } from "../internal/originCurve.js";
 import { addrColor, identifyKeySource } from "../internal/keySource.js";
 import { useAccountChainData } from "../internal/useAccountChainData.js";
@@ -906,8 +906,15 @@ function AccountRow({
   const [resolvedKeysets, setResolvedKeysets] =
     useState<Record<string, { keys: readonly string[]; pred: string }>>({});
   useEffect(() => {
-    if (!expanded || !account.guard) return;
-    const names = collectKeysetRefNames(account.guard).filter((n) => !(n in resolvedKeysets));
+    if (!expanded) return;
+    // Scans all THREE guard-bearing fields this tab displays via GuardTree — the main account
+    // Guard (custody detection's own concern), the Payment-Key Guard, and the Governor — so a
+    // keyset-ref on any of them expands into real keys once resolved, not just the account Guard.
+    const names = [
+      ...collectKeysetRefNames(account.guard),
+      ...collectKeysetRefNames(account.paymentKeyGuard),
+      ...collectKeysetRefNames(account.governor),
+    ].filter((n, i, arr) => arr.indexOf(n) === i && !(n in resolvedKeysets));
     if (names.length === 0) return;
     let cancelled = false;
     void Promise.all(
@@ -939,7 +946,7 @@ function AccountRow({
     // already makes a harmless no-op, but omitting it is clearer about what actually retriggers
     // the read — expansion, or the guard itself changing after a rotation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, account.guard]);
+  }, [expanded, account.guard, account.paymentKeyGuard, account.governor]);
   const resolveCustodyRef = (name: string) => resolvedKeysets[name] ?? null;
   const expandedCustody = readCustody(account.guard, resolveCustodyRef);
   const expandedCustodyPlan = expandedCustody.state === "unknown"
@@ -1300,7 +1307,7 @@ function AccountRow({
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
                     <span style={sectionLabel}>Payment-Key Guard</span><div style={{ flex: 1 }} />
                   </div>
-                  <GuardTree guard={account.paymentKeyGuard} identifyKeySource={(k) => identifyKeySource(k, seeds, pureKeypairs)} />
+                  <GuardTree guard={resolveKeysetRefForDisplay(account.paymentKeyGuard, resolvedKeysets)} identifyKeySource={(k) => identifyKeySource(k, seeds, pureKeypairs)} />
                 </div>
               )}
             </div>
@@ -1371,7 +1378,7 @@ function AccountRow({
                   )}
                 </PreZbomHint>
               </div>
-              <GuardTree guard={account.guard} identifyKeySource={(k) => identifyKeySource(k, seeds, pureKeypairs)} />
+              <GuardTree guard={resolveKeysetRefForDisplay(account.guard, resolvedKeysets)} identifyKeySource={(k) => identifyKeySource(k, seeds, pureKeypairs)} />
             </div>
           )}
 
@@ -1433,7 +1440,7 @@ function AccountRow({
                 </PreZbomHint>
               </div>
               {account.governor != null
-                ? <GuardTree guard={account.governor} identifyKeySource={(k) => identifyKeySource(k, seeds, pureKeypairs)} />
+                ? <GuardTree guard={resolveKeysetRefForDisplay(account.governor, resolvedKeysets)} identifyKeySource={(k) => identifyKeySource(k, seeds, pureKeypairs)} />
                 : <span style={{ fontSize: 11, fontStyle: "italic", color: "#555" }}>{account.isActive ? "— (no governor set on chain)" : "— (activate to load from chain)"}</span>}
             </div>
           )}

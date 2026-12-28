@@ -20,6 +20,7 @@ import {
 } from "../debouncer/parseIgnisInfo.js";
 import { getIgnisBalance } from "../debouncer/monitoredReads.js";
 import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
+import { guardIsEvaluable } from "../../guards/guardIsEvaluable.js";
 import { useWallet, useUiSetting } from "./seam.js";
 import { useSettledMasterAccountId } from "../patron/useMasterPatronAccount.js";
 import { isPatronEligible } from "../patron/usePatronAutoSelect.js";
@@ -43,6 +44,36 @@ function formatIgnisBalance(val: number | null): string {
   } else {
     return eu.slice(0, commaIdx + 5) + "...";
   }
+}
+
+// ── pickWealthiestWithSatisfiableGuard ───────────────────────────────────────
+
+/**
+ * Of `balances` (already balance-sorted, wealthiest first), the first account whose OWN GUARD
+ * the codex can actually satisfy.
+ *
+ * Extracted as its own pure, directly-testable function. Previously inlined as
+ * `analyzeGuard(guard, codexPubs).satisfied`, which is `true` for a guard with no inline keys —
+ * including the raw unresolved `{keysetref:{ns,ksn}}` chain shape, whose threshold-0 predicate is
+ * "satisfied" by holding zero keys (`guards/guardIsEvaluable.ts`). That let a richer-but-unsignable
+ * account win the auto-selected patron slot and fail at submit with `Keyset failure`. A sibling
+ * fix to `usePatronAutoSelect.ts`'s own `pickWealthiestControllable` — kept separate rather than
+ * shared because THIS file's `codexPubs` is built with three `buildCodexPubSet` arguments
+ * (including `stoaChainAccounts`, see the call site below), which `accountControl.ts`'s
+ * `AccountControlCodexKeys` does not model.
+ */
+export function pickWealthiestWithSatisfiableGuard(
+  balances: ReadonlyArray<{ account: IOuroAccount }>,
+  codexPubs: Set<string>,
+): IOuroAccount | null {
+  for (const { account } of balances) {
+    const guard = (account as any)?.guard;
+    if (!guard) continue;
+    if (guardIsEvaluable(guard) && analyzeGuard(guard, codexPubs).satisfied) {
+      return account;
+    }
+  }
+  return null;
 }
 
 // ── Address helpers ───────────────────────────────────────────────────────────
@@ -599,16 +630,7 @@ export function PatronZonePattern2({
         balances.sort((a, b) => b.ignis - a.ignis);
 
         // Pick the first one whose guard keys exist in codex
-        let bestAccount: IOuroAccount | null = null;
-        for (const entry of balances) {
-          const guard = (entry.account as any)?.guard;
-          if (!guard) continue;
-          const analysis = analyzeGuard(guard, codexPubs);
-          if (analysis.satisfied) {
-            bestAccount = entry.account;
-            break;
-          }
-        }
+        const bestAccount = pickWealthiestWithSatisfiableGuard(balances, codexPubs);
 
         if (aborted) return;
 

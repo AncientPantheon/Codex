@@ -24,7 +24,7 @@
  * definition of "what shape is this guard" rather than a second copy.
  */
 
-import { detectGuardKind } from "../ui/internal/GuardTree.js";
+import { detectGuardKind, qualifiedKeysetRefName } from "../ui/internal/GuardTree.js";
 import type {
   KeysetGuard,
   KeysetRefGuard,
@@ -125,7 +125,7 @@ export async function resolveGuardKeys(
 
   if (detected === "keyset-ref") {
     const g = guard as KeysetRefGuard;
-    const ref = `${g.keysetref.ns}.${g.keysetref.ksn}`;
+    const ref = qualifiedKeysetRefName(g.keysetref);
     try {
       const described = await deps.describeKeyset(ref);
       return { kind: "keyset-ref", ref, pred: described.pred, keys: [...described.keys] };

@@ -26,7 +26,18 @@ export interface KeysetGuard {
   readonly keysetRef?: string;
 }
 export interface KeysetRefGuard {
-  readonly keysetref: { readonly ns: string; readonly ksn: string };
+  /** Namespaced keyset-refs serialise as `{ns, ksn}`; a FOREIGN/unnamespaced keyset-ref (e.g. a
+   *  keyset belonging to another app/ecosystem, with no namespace prefix) serialises as a bare
+   *  string instead — both are real on-chain shapes (see `qualifiedKeysetRefName` below). */
+  readonly keysetref: { readonly ns: string; readonly ksn: string } | string;
+}
+
+/** The qualified name a `keysetref` value identifies, in WHICHEVER of the two real on-chain
+ *  shapes it uses. Every consumer that needs this name (this file's own renderer,
+ *  `resolveGuardKeys.ts`, `governorSerialize.ts`, `masterCustody.ts`) should go through this one
+ *  function rather than re-deriving it, so a third shape never needs fixing in four places again. */
+export function qualifiedKeysetRefName(keysetref: KeysetRefGuard["keysetref"]): string {
+  return typeof keysetref === "string" ? keysetref : `${keysetref.ns}.${keysetref.ksn}`;
 }
 export interface CapabilityGuard {
   readonly cgName: string;
@@ -51,12 +62,43 @@ export const detectGuardKind = (v: unknown): GuardKind | null => {
   if (!isObject(v)) return null;
   if ("cgName" in v && typeof v.cgName === "string") return "capability";
   if ("fun" in v && typeof v.fun === "string" && "args" in v) return "user";
-  if ("keysetref" in v && isObject(v.keysetref)) return "keyset-ref";
-  if ("pred" in v && typeof v.pred === "string" && "keys" in v && Array.isArray(v.keys)) {
-    return "keyset";
+  const isKeyset = "pred" in v && typeof v.pred === "string" && "keys" in v && Array.isArray(v.keys);
+  // A TRUE raw keyset-ref guard carries `keysetref` and NOTHING else shaped like a keyset. An
+  // already-EXPANDED keyset can also carry a `keysetref`/`keysetRef` ANNOTATION recording where
+  // it came from (see `resolveGuardKeys.ts`'s `keysetRefNameOf`) — `pred`+`keys` wins that case,
+  // or a plain keyset annotated with a bare-string lowercase `keysetref` (same spelling the real
+  // wire shape uses) would be misread as an UNRESOLVED reference instead of the already-resolved
+  // keyset it actually is.
+  if (
+    !isKeyset &&
+    "keysetref" in v &&
+    (isObject(v.keysetref) || (typeof v.keysetref === "string" && v.keysetref.length > 0))
+  ) {
+    return "keyset-ref";
   }
+  if (isKeyset) return "keyset";
   return null;
 };
+
+/**
+ * Swap a `guard` for its EXPANDED form once its keyset-ref has been resolved (a chain read —
+ * `describeKeyset(qualifiedKeysetRefName(...))` — done by the caller, cached, and handed in as
+ * `resolved`), so the existing "keyset" render branch (which already shows member keys +
+ * `identifyKeySource` labels) handles it with no further changes. A keyset-ref guard that has
+ * NOT resolved yet (its name absent from `resolved`), and any guard that isn't a keyset-ref at
+ * all, passes through UNCHANGED — GuardTree's existing `keyset-ref` leaf-pill rendering is the
+ * correct "still resolving" display, not a bug to route around.
+ */
+export function resolveKeysetRefForDisplay(
+  guard: unknown,
+  resolved: Record<string, { readonly keys: readonly string[]; readonly pred: string }>,
+): unknown {
+  if (detectGuardKind(guard) !== "keyset-ref") return guard;
+  const name = qualifiedKeysetRefName((guard as KeysetRefGuard).keysetref);
+  const described = resolved[name];
+  if (!described) return guard;
+  return { pred: described.pred, keys: [...described.keys], keysetRef: name };
+}
 
 /* ───── Pill palette ───── */
 
@@ -326,7 +368,7 @@ export const GuardTree: FC<GuardTreeProps> = ({ guard, depth = 0, identifyKeySou
   /* ── keyset-ref ── */
   if (kind === "keyset-ref") {
     const g = guard as KeysetRefGuard;
-    const qualified = `${g.keysetref.ns}.${g.keysetref.ksn}`;
+    const qualified = qualifiedKeysetRefName(g.keysetref);
     return (
       <ParenGroup pill={<KindPill kind={kind} />} head={qualified} headColor={KIND_COLORS["keyset-ref"].fg} copyLabel="Ref" />
     );

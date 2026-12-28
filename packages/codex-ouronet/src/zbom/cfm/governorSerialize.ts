@@ -9,7 +9,7 @@
  */
 
 import type { NonKeyGuardConstructor } from "@ouronet/ouronet-core/pact";
-import { detectGuardKind } from "../../ui/internal/GuardTree.js";
+import { detectGuardKind, qualifiedKeysetRefName } from "../../ui/internal/GuardTree.js";
 import type { UserGuard, CapabilityGuard, KeysetGuard, KeysetRefGuard } from "../../ui/internal/GuardTree.js";
 
 /** Pact decimal wrapper `{ decimal: "1.2" }`. */
@@ -72,7 +72,7 @@ function serGuard(guard: unknown, ind: number): string {
   }
   if (kind === "keyset-ref") {
     const g = guard as KeysetRefGuard;
-    return `(keyset-ref-guard "${g.keysetref.ns}.${g.keysetref.ksn}")`;
+    return `(keyset-ref-guard "${qualifiedKeysetRefName(g.keysetref)}")`;
   }
   if (kind === "keyset") {
     // Key-based — not valid in a governor slot, but render a best-effort

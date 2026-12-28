@@ -44,7 +44,6 @@
 
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { getIgnisBalance as defaultGetIgnisBalance } from "../debouncer/monitoredReads.js";
-import { analyzeGuard, buildCodexPubSet } from "@stoachain/stoa-core/guard";
 import { useCodex } from "../../hooks/index.js";
 import { useMasterPatronAccount } from "./useMasterPatronAccount.js";
 import { useActiveWallet } from "../../hooks/index.js";
@@ -96,6 +95,29 @@ export function isPatronEligible(
   // per account per filter pass.
   if (!isObservationalAccount(account)) return true;
   return describeAccountControl(account, keys).canSpend;
+}
+
+/**
+ * Of `sorted` (already balance-sorted, wealthiest first), the first account whose OWN GUARD the
+ * codex can actually satisfy — i.e. an account the codex could sign the actual patron transaction
+ * AS, not merely spend its payment key.
+ *
+ * Extracted as its own pure, directly-testable function (same reason {@link isPatronEligible} is
+ * one). Previously inlined as `analyzeGuard(guard, codexPubs).satisfied`, which lies for a guard
+ * with no inline keys — including the raw unresolved `{keysetref:{ns,ksn}}` chain shape, whose
+ * threshold-0 predicate is "satisfied" by holding zero keys (`guards/guardIsEvaluable.ts`). That
+ * let a richer-but-unsignable account win the wealthiest slot and fail at submit with `Keyset
+ * failure`. Goes through {@link describeAccountControl}'s `canControl`, which already folds the
+ * evaluability check in and is the same primitive {@link isPatronEligible} above already trusts.
+ */
+export function pickWealthiestControllable(
+  sorted: ReadonlyArray<{ acc: IOuroAccount }>,
+  keys: AccountControlCodexKeys,
+): IOuroAccount | null {
+  for (const { acc } of sorted) {
+    if (describeAccountControl(acc, keys).canControl) return acc;
+  }
+  return null;
 }
 
 const LABELS: Record<PatronSelectionMode, string> = {
@@ -249,7 +271,6 @@ export function usePatronAutoSelect(
     let aborted = false;
     void (async () => {
       try {
-        const codexPubs = buildCodexPubSet(kadenaSeeds, [], pureKeypairs);
         const eligible = accounts.filter(
           (a) =>
             !a.isSmart && a.isActive !== false && isPatronEligible(a, codexKeys),
@@ -275,16 +296,7 @@ export function usePatronAutoSelect(
           .map((acc) => ({ acc, ignis: bMap.get(acc.address) ?? 0 }))
           .sort((a, b) => b.ignis - a.ignis);
 
-        let wealthiest: IOuroAccount | null = null;
-        for (const entry of sorted) {
-          const guard = entry.acc.guard;
-          if (!guard) continue;
-          if (analyzeGuard(guard, codexPubs).satisfied) {
-            wealthiest = entry.acc;
-            break;
-          }
-        }
-        if (!wealthiest) wealthiest = primeAccount;
+        const wealthiest = pickWealthiestControllable(sorted, codexKeys) ?? primeAccount;
         wealthiestRef.current = {
           account: wealthiest,
           ignis: bMap.get(wealthiest.address) ?? 0,

@@ -37,8 +37,8 @@
  * are opposite answers and only one of them is safe to act on.
  */
 
-import { detectGuardKind } from "../ui/internal/GuardTree.js";
-import type { KeysetGuard, UserGuard } from "../ui/internal/GuardTree.js";
+import { detectGuardKind, qualifiedKeysetRefName } from "../ui/internal/GuardTree.js";
+import type { KeysetGuard, KeysetRefGuard, UserGuard } from "../ui/internal/GuardTree.js";
 import { minimumSignersFor, isOpenToAnyone } from "./predicates.js";
 
 /**
@@ -143,8 +143,8 @@ export function readCustody(
   }
 
   if (kind === "keyset-ref") {
-    const ref = guard as { keysetref: { ns: string; ksn: string } };
-    const name = `${ref.keysetref.ns}.${ref.keysetref.ksn}`;
+    const ref = guard as KeysetRefGuard;
+    const name = qualifiedKeysetRefName(ref.keysetref);
     const described = resolveRef?.(name) ?? null;
     if (!described) {
       return { state: "unknown", openToAnyone: false,
@@ -257,8 +257,8 @@ export function collectKeysetRefNames(guard: unknown): string[] {
   const walk = (g: unknown): void => {
     const kind = detectGuardKind(g);
     if (kind === "keyset-ref") {
-      const ref = g as { keysetref: { ns: string; ksn: string } };
-      names.add(`${ref.keysetref.ns}.${ref.keysetref.ksn}`);
+      const ref = g as KeysetRefGuard;
+      names.add(qualifiedKeysetRefName(ref.keysetref));
       return;
     }
     if (kind === "user") {
@@ -353,8 +353,8 @@ export function planCustodyChange(
   const kind = detectGuardKind(guard);
 
   if (kind === "keyset-ref") {
-    const ref = guard as { keysetref: { ns: string; ksn: string } };
-    const name = `${ref.keysetref.ns}.${ref.keysetref.ksn}`;
+    const ref = guard as KeysetRefGuard;
+    const name = qualifiedKeysetRefName(ref.keysetref);
     if (want === "remove") {
       /* Reaching here on "remove" means the state check above did NOT short-circuit to
          "no-change" — i.e. the NAMED keyset itself grants the admin sole access directly (a
@@ -410,8 +410,8 @@ export function planCustodyChange(
         note: `your account will be restored to its original guard: ${orig.pred} over ${orig.keys.length} key(s)` };
     }
     if (originalKind === "keyset-ref") {
-      const ref = second as { keysetref: { ns: string; ksn: string } };
-      const name = `${ref.keysetref.ns}.${ref.keysetref.ksn}`;
+      const ref = second as KeysetRefGuard;
+      const name = qualifiedKeysetRefName(ref.keysetref);
       return { kind: "keyset-ref", ref: name,
         note: `your account will be restored to its original guard: the named keyset ${name}` };
     }

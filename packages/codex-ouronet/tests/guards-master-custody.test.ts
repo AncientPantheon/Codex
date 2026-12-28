@@ -200,6 +200,26 @@ describe("readCustody", () => {
       expect(r.state).toBe("none");
     });
   });
+
+  /**
+   * A FOREIGN (unnamespaced) keyset-ref — e.g. a Payment Key guarded by a keyset belonging to
+   * another app/ecosystem, with no "ns." prefix — serialises as a bare STRING `keysetref`, not
+   * `{ns, ksn}`. Found live: a Payment-Key Guard showed "unknown guard shape" for exactly this
+   * shape while the account's own (namespaced) Guard resolved fine right next to it.
+   */
+  describe("a foreign/unnamespaced keyset-ref (bare-string keysetref, no ns prefix)", () => {
+    it("resolves and reports 'held' the same as a namespaced ref", () => {
+      const resolveRef = (name: string) =>
+        name === "stoa-foundation-keyset" ? { keys: [M], pred: "keys-any" } : null;
+      const r = readCustody({ keysetref: "stoa-foundation-keyset" }, resolveRef);
+      expect(r.state).toBe("held");
+    });
+
+    it("reports 'unknown' when it cannot be read, same as a namespaced ref — never silently 'none'", () => {
+      const r = readCustody({ keysetref: "stoa-foundation-keyset" }, () => null);
+      expect(r.state).toBe("unknown");
+    });
+  });
 });
 
 /**
@@ -235,6 +255,10 @@ describe("collectKeysetRefNames", () => {
 
   it("an unrecognised custom guard contributes nothing, rather than throwing", () => {
     expect(collectKeysetRefNames({ fun: "ouronet-ns.SOMETHING.weird", args: [] })).toEqual([]);
+  });
+
+  it("finds a foreign/unnamespaced keyset-ref (bare-string keysetref)", () => {
+    expect(collectKeysetRefNames({ keysetref: "stoa-foundation-keyset" })).toEqual(["stoa-foundation-keyset"]);
   });
 });
 
